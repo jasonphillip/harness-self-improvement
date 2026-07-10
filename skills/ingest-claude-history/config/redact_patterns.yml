@@ -1,0 +1,49 @@
+# Secret redaction patterns. Applied to every text segment BEFORE markdown is written.
+# Hits per pattern are logged to ~/.corpus/claude-history/meta/ingest.log.
+#
+# Order matters: more specific patterns (assignment forms) must come before bare-key
+# fallbacks so the assignment context is preserved in the marker.
+#
+# To audit: `grep -rE 'sk-[a-z]{1,4}-[A-Za-z0-9_-]{20,}|ANTHROPIC_API_KEY=sk-' ~/.corpus/claude-history/raw/`
+# should return zero matches after a fresh ingest.
+
+patterns:
+  - name: anthropic_key_assignment
+    regex: 'ANTHROPIC_API_KEY[=:][\s"'']*\S+'
+    replacement: 'ANTHROPIC_API_KEY=<REDACTED:anthropic_key>'
+
+  - name: openai_key_assignment
+    regex: 'OPENAI_API_KEY[=:][\s"'']*\S+'
+    replacement: 'OPENAI_API_KEY=<REDACTED:openai_key>'
+
+  - name: google_key_assignment
+    regex: '(GOOGLE|GEMINI)_API_KEY[=:][\s"'']*\S+'
+    replacement: 'GOOGLE_API_KEY=<REDACTED:google_key>'
+
+  - name: aws_access_key_assignment
+    regex: 'AWS_(ACCESS|SECRET)_(KEY|ACCESS_KEY)[_A-Z]*[=:][\s"'']*\S+'
+    replacement: 'AWS_KEY=<REDACTED:aws_key>'
+
+  - name: github_token_assignment
+    regex: '(GITHUB_TOKEN|GH_TOKEN)[=:][\s"'']*\S+'
+    replacement: 'GITHUB_TOKEN=<REDACTED:github_token>'
+
+  - name: anthropic_key_bare
+    regex: 'sk-ant-[A-Za-z0-9_-]{20,}'
+    replacement: '<REDACTED:anthropic_key>'
+
+  - name: openai_key_bare
+    regex: 'sk-(?:proj-)?[A-Za-z0-9_-]{20,}'
+    replacement: '<REDACTED:openai_key>'
+
+  - name: github_pat
+    regex: 'gh[pousr]_[A-Za-z0-9]{36,}'
+    replacement: '<REDACTED:github_token>'
+
+  - name: jwt
+    regex: 'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'
+    replacement: '<REDACTED:jwt>'
+
+  - name: private_key_block
+    regex: '-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----'
+    replacement: '<REDACTED:private_key_block>'
