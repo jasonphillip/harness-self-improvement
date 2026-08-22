@@ -22,7 +22,9 @@ Layout (this repo):
 
 Flags (core.THRESHOLDS, overridable by env TA_*): LOOP = same (tool,args) >= 3 consecutive OR >= 5 in session;
 LONG_TURN = > 15 steps in one user turn; ERROR_HEAVY = tool_errors >= 3 or >= 25% of calls; CONTEXT_HEAVY =
-max_input_tokens > 150000; MANY_STEPS = steps > 60. Candidate eval case = any flagged session, one markdown file:
+max_input_tokens > 150000; MANY_STEPS = steps > 60; REASONING_HEAVY (dsh/opencode only, 2026-08-22) =
+reasoning_ratio > 6.0 (local-model CoT chars / visible output chars — a NUMBER; see "Local-model CoT
+analytics" in docs/trace-analytics.md for the content-vs-numeric policy split). Candidate eval case = any flagged session, one markdown file:
 `<harness>-<session8>.md` with frontmatter (harness, session_id, project, started, flags, steps, tool_calls,
 tool_errors, path) + the redacted first prompt + the metric table + "why flagged" + "suggested check".
 

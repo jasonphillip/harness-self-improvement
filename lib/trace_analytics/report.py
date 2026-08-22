@@ -20,6 +20,8 @@ _WHY = {
     "ERROR_HEAVY": "{tool_errors} tool errors over {tool_calls} calls (threshold >= {ERR_MIN} or >= {ERR_PCT}%)",
     "CONTEXT_HEAVY": "peak context {max_input_tokens} tokens (threshold > {CTX_TOKENS})",
     "MANY_STEPS": "{steps} steps in the session (threshold > {MANY_STEPS})",
+    "REASONING_HEAVY": "reasoning {reasoning_chars_total} chars over {reasoning_msgs} messages — "
+                       "{reasoning_ratio}x visible output (threshold > {REASONING_RATIO}x)",
 }
 _CHECK = {
     "LOOP": "Replay the turn: did the repeated call change state between tries? If not, the harness needs a "
@@ -32,6 +34,10 @@ _CHECK = {
                      "read-budget rule.",
     "MANY_STEPS": "Was the task scoped? Long sessions are where drift hides — compare the first prompt with "
                   "the last actions.",
+    "REASONING_HEAVY": "Local-model CoT (dsh/opencode only) — loops/rumination, reasoning that contradicts the "
+                       "action taken, or over-long thinking on a trivial step. Read the content via "
+                       "`digest.py --format dsh|opencode --include-reasoning` through codex exec or locally — "
+                       "never in a Fable/Claude context (see docs/trace-analytics.md).",
 }
 
 
@@ -184,7 +190,8 @@ def candidate_markdown(rec: SessionRecord) -> str:
     L.append("| metric | value |")
     L.append("|---|---:|")
     for k in ("turns", "assistant_msgs", "steps", "tool_calls", "tool_errors", "repeat_max", "max_consecutive",
-              "longest_turn", "max_input_tokens", "total_output_tokens", "wall_s"):
+              "longest_turn", "max_input_tokens", "total_output_tokens", "wall_s",
+              "reasoning_msgs", "reasoning_chars_total", "reasoning_chars_max", "reasoning_ratio"):
         v = row.get(k)
         L.append(f"| {k} | {'' if v is None else v} |")
     if rec.tool_calls_by_name:

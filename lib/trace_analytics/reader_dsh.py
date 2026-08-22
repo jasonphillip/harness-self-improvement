@@ -208,6 +208,13 @@ def parse_session(path: str) -> Optional[SessionRecord]:
     turn_error_ends = 0
     hook_events = 0
     turn_steps: list[int] = []          # steps (assistant msgs + tool calls) per user turn, 1-based index-1
+    # reasoning (CoT) length stats — NUMBERS ONLY, the text itself is measured and discarded, never stored
+    # (policy: DeepSeek-V4 reasoning content may be analyzed locally/via codex, but must never enter a
+    # cloud-model context; see lib/trace_analytics/digest.py's --include-reasoning gate for the content path)
+    reasoning_msgs = 0
+    reasoning_chars_total = 0
+    reasoning_chars_max = 0
+    output_chars_total = 0              # visible assistant "text" part chars — the reasoning_ratio denominator
     calls: dict[str, ToolCall] = {}     # callId → ToolCall (tool/call authoritative; tool-call parts fallback)
     call_order: list[str] = []
     results: dict[str, bool] = {}       # callId → ok
@@ -259,9 +266,27 @@ def parse_session(path: str) -> Optional[SessionRecord]:
             assistant_msgs += 1
             _bump_turn_steps()
             m = d.get("message") or {}
+            has_reasoning = False
             for p in m.get("content") or []:
-                if isinstance(p, dict) and p.get("type") == "tool-call":
+                if not isinstance(p, dict):
+                    continue
+                pt = p.get("type")
+                if pt == "tool-call":
                     _add_call(p.get("id"), p.get("name"), p.get("arguments"), ts, authoritative=False)
+                elif pt == "reasoning":
+                    txt = p.get("text")
+                    ln = len(txt) if isinstance(txt, str) else 0
+                    if ln:
+                        reasoning_chars_total += ln
+                        reasoning_chars_max = max(reasoning_chars_max, ln)
+                        has_reasoning = True
+                    # txt itself is never assigned anywhere else — length only, per policy
+                elif pt == "text":
+                    txt = p.get("text")
+                    if isinstance(txt, str):
+                        output_chars_total += len(txt)
+            if has_reasoning:
+                reasoning_msgs += 1
             u = d.get("usage") or {}
             if isinstance(u.get("inputTokens"), (int, float)):
                 max_in = int(u["inputTokens"]) if max_in is None else max(max_in, int(u["inputTokens"]))
@@ -326,6 +351,11 @@ def parse_session(path: str) -> Optional[SessionRecord]:
         "hook_events": hook_events,
         "turn_steps": turn_steps,
     }
+    if reasoning_msgs:
+        extra["reasoning_msgs"] = reasoning_msgs
+        extra["reasoning_chars_total"] = reasoning_chars_total
+        extra["reasoning_chars_max"] = reasoning_chars_max
+        extra["reasoning_ratio"] = round(reasoning_chars_total / max(output_chars_total, 1), 2)
     return SessionRecord(
         harness=HARNESS,
         session_id=str(header.get("id") or os.path.basename(os.path.dirname(path))),

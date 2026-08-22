@@ -18,7 +18,8 @@ Local-only, read-only over the trace stores. **Reports never contain tool output
 | `skills/trace-analytics/scripts/trace_analytics.py` | the CLI (`--format`, `--all-formats`, `--root`, `--since`, `--out`, `--state`, `--candidates`, `--candidate-flags`, `--json`, `--dry-run`, `--no-changelog`, `--no-cache`) |
 | `bin/trace-analytics` | shim (resolves repo from real path, miniconda python); `~/bin/trace-analytics` symlink on host1 |
 | `systemd/user/trace-analytics.{service,timer}` | weekly, Sun 22:00 ET (before wiki-retro 23:30); installed + enabled on host1 2026-08-22 |
-| `tests/test_trace_analytics_core.py` | 11 tests (redaction, flags, env thresholds, both readers end-to-end incl. cache round-trip, cache re-flag under changed thresholds, Codex `exec:` sub-names, report/candidates, CLI dry-run + changelog insertion) |
+| `tests/test_trace_analytics_core.py` | 13 tests (redaction, flags incl. REASONING_HEAVY + its float threshold, reasoning-totals rollup, env thresholds, both readers end-to-end incl. cache round-trip, cache re-flag under changed thresholds, Codex `exec:` sub-names, report/candidates, CLI dry-run + changelog insertion) |
+| `tests/test_reader_dsh.py`, `tests/test_reader_opencode.py` | 8 + 5 tests — dsh/opencode reader contract incl. reasoning-length stats, tokens_reasoning, state replay, `since` filtering |
 
 Outputs (default `~/trace-wiki/claude-auto/trace-analytics/`): `<format>-<YYYY-MM-DD>.md`,
 `<format>-<YYYY-MM-DD>.summary.json`, `<format>-summary.json` (latest pointer), `candidates/<format>-<session8>.md`.
@@ -76,6 +77,73 @@ Flags: LONG_TURN 84, CONTEXT_HEAVY 72, MANY_STEPS 60, ERROR_HEAVY 14, LOOP 0 →
 Bash 3,827 · Read 377 · mcp__exa__web_search_exa 360 · Edit 342 · Write 198 · … (35 distinct tools).
 Tests: `python3 tests/test_trace_analytics_core.py` → ALL PASSED (9). Timer: `systemctl --user list-timers | grep trace`
 → `Sun 2026-08-23 22:03:49 EDT trace-analytics.timer → trace-analytics.service` (enabled).
+
+## Local-model CoT analytics — policy + mechanics (2026-08-22)
+
+**Policy.** The reasoning (chain-of-thought) in dsh and OpenCode traces is the owner's own
+local DeepSeek-V4 (MIT-licensed weights, self-hosted) — analyzing it is allowed and encouraged.
+The ONLY restriction is *where*: that content must never enter an Anthropic-Fable/Claude context.
+Numeric stats derived from it (a length, a count, a ratio) carry none of the content and are safe
+everywhere — in reports, in a Claude session, in this doc. Only the CoT *text* is gated, and
+only one path ever renders it: `digest.py --include-reasoning`, and only for `--format dsh|opencode`.
+
+**Numeric stats (readers, always on).** `reader_dsh.py` / `reader_opencode.py` measure every
+`reasoning`-type content part's length and immediately discard the text — the length is all that
+is ever stored. Per session, in `extra` (sparse: present only when the session actually reasoned):
+`reasoning_msgs` (assistant messages that had >=1 reasoning part), `reasoning_chars_total`,
+`reasoning_chars_max`, `reasoning_ratio` (= `reasoning_chars_total / max(output_chars_total, 1)`,
+where `output_chars_total` is the sum of visible "text"-part chars — the same floor-at-1 pattern
+`error_pct` already used for a zero denominator). opencode also gets `tokens_reasoning` (the
+session's summed `tokens.reasoning` from each assistant message — a token count, not text; already
+present in the message JSON, just not surfaced before). `core.py` rolls these into
+`summary["totals"]` the same way (a correctly *weighted* cohort ratio — sum of chars over sum of
+implied output chars, not an average of per-session ratios; see `core._reasoning_totals`'s
+docstring for why `reasoning_chars_total / reasoning_ratio` recovers each session's output-char
+floor exactly) and adds the **REASONING_HEAVY** flag: `reasoning_ratio > TA_REASONING_RATIO`
+(default `6.0` — reasoning more than 6x the visible output). `TA_REASONING_RATIO` is the one
+threshold kept as a float end-to-end (`core.reload_thresholds` casts by the default's own type),
+so a fractional override isn't floored to an int like the step/count thresholds are.
+`report.py`'s candidate write-up and `_WHY`/`_CHECK` text cover it like any other flag.
+
+**Content digests (codex/local only).** `lib/trace_analytics/digest.py` gained `make_digest_dsh()`
+and `make_digest_opencode()` (same sanitized-digest shape as the original claude-only
+`make_digest()`, which is untouched) plus a `--format claude|dsh|opencode` CLI flag (default
+`claude`, so every pre-existing invocation is unaffected). `--include-reasoning` renders bounded
+CoT excerpts (first/last 200 chars per reasoning block, capped at 150 excerpt lines per digest)
+under one clearly marked trailing section, `## reasoning (local model — codex/local analysis
+only)` — everything above that marker (prompts, tool calls, errors) is identical to a digest built
+without the flag. The CLI **hard-errors** `--include-reasoning` for `--format claude|codex`
+(`--verify`, the claude-only leak-shingle check, is similarly rejected for any other format) — the
+gate lives in `digest.py` itself, not just in the one caller (`trace_triage.sh`), so any future
+caller inherits it. Numeric `reasoning_*` fields are always in a dsh/opencode digest's header,
+independent of `--include-reasoning`.
+
+**Triage integration (`skills/trace-triage/scripts/trace_triage.sh`).** dsh/opencode candidates
+(previously skipped — "no digest reader for this harness yet") now get a normal digest in the same
+assembled prompt as claude candidates, plus — *only when the run could possibly reach codex* — a
+SECOND, reasoning-inclusive digest assembled into a separate "Reasoning quality" prompt supplement
+asking the engine to also flag CoT loops/rumination, reasoning that contradicts the action taken,
+and over-long thinking on trivial steps. Two independent gates keep that supplement off Claude:
+(1) it is never even *generated* when `--engine claude` was explicitly requested (`GEN_REASONING`
+in step 1), and (2) at dispatch time the `claude -p` call is coded to read only the base prompt
+file, never the supplement — true whether `--engine claude` was explicit or reached via the
+codex-exec-failed runtime fallback (the supplement exists on disk in that case but is withheld,
+and the triage report's header says so explicitly: "SKIPPED THIS RUN — codex exec failed...").
+`--engine none` (print-only, no engine call) still prints the supplement, since that output goes
+to the owner's own terminal, not a model context.
+
+**Verified 2026-08-22** against real host2 dsh session logs (`host2:~/projects/deepseek/home/sessions/`,
+rsynced to a scratch copy — never against the live copy on the second host):
+`trace-analytics --format dsh` on a 5-session sample showed `reasoning_msgs=4`,
+`reasoning_chars_total=1157`, `reasoning_ratio=1.8` at the totals level and matching non-zero
+per-session numbers for the two sessions that actually reasoned. `digest.py --format dsh` on one of
+those sessions produced 0 reasoning-section headers / 0 excerpt lines without `--include-reasoning`
+and exactly 1 header / 2 excerpt lines (matching `reasoning_msgs=2`) with it. The pre-existing
+claude path was re-verified on a real host1 Claude session with 6 genuine `thinking` blocks:
+`--verify` → `PASS: 0/1249 forbidden shingles present` — the module-level refactor that let
+dsh/opencode reuse the turn-rendering logic (new `_shared_call_line`/`_shared_turn_block`/
+`_shared_render_body`, copied from `_render`'s nested helpers) left `_parse`/`_render`/`_verify`
+byte-for-byte as they were.
 
 ## Known limits / open questions
 

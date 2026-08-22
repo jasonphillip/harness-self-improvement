@@ -239,6 +239,12 @@ def parse_session(conn: sqlite3.Connection, srow: sqlite3.Row, db_path: str,
     max_in = 0
     out_tokens = 0
     reasoning_tokens = 0
+    # reasoning (CoT) length stats — NUMBERS ONLY, text is measured then discarded, never stored (same
+    # policy as reader_dsh.py: DeepSeek-V4 reasoning may be analyzed locally/via codex, never in a cloud context)
+    reasoning_msgs = 0
+    reasoning_chars_total = 0
+    reasoning_chars_max = 0
+    output_chars_total = 0              # visible assistant "text" part chars — the reasoning_ratio denominator
     assistant_errors = 0
     first_ms: Optional[int] = None
     last_ms: Optional[int] = None
@@ -281,8 +287,24 @@ def parse_session(conn: sqlite3.Connection, srow: sqlite3.Row, db_path: str,
             max_in = max(max_in, ctx)
             out_tokens += _ms(tok.get("output"))
             reasoning_tokens += _ms(tok.get("reasoning"))
+        has_reasoning = False
         for p in parts:
-            if p.get("type") != "tool":
+            ptype = p.get("type")
+            if ptype == "reasoning":
+                txt = p.get("text")
+                ln = len(txt) if isinstance(txt, str) else 0
+                if ln:
+                    reasoning_chars_total += ln
+                    reasoning_chars_max = max(reasoning_chars_max, ln)
+                    has_reasoning = True
+                # txt itself is never assigned anywhere else — length only, per policy
+                continue
+            if ptype == "text":
+                txt = p.get("text")
+                if isinstance(txt, str) and not p.get("synthetic"):
+                    output_chars_total += len(txt)
+                continue
+            if ptype != "tool":
                 continue
             state = p.get("state") or {}
             status = state.get("status")
@@ -299,6 +321,8 @@ def parse_session(conn: sqlite3.Connection, srow: sqlite3.Row, db_path: str,
             rec.tool_calls.append(ToolCall(
                 name=str(p.get("tool") or "?"), args_hash=args_hash(state.get("input")),
                 turn=tk, ok=ok, ts=_iso(tstart) if tstart else _iso(tc_ms)))
+        if has_reasoning:
+            reasoning_msgs += 1
 
     rec.turns = turn
     rec.steps = rec.assistant_msgs + len(rec.tool_calls)
@@ -313,7 +337,14 @@ def parse_session(conn: sqlite3.Connection, srow: sqlite3.Row, db_path: str,
     rec.max_input_tokens = max_in or None
     rec.total_output_tokens = out_tokens or None
     if reasoning_tokens:
-        rec.extra["reasoning_tokens"] = reasoning_tokens
+        rec.extra["tokens_reasoning"] = reasoning_tokens        # session.tokens_reasoning column's sibling —
+        # this is the SUM of per-message tokens.reasoning (already in each message's tokens JSON); a raw token
+        # count, never text — safe everywhere, same as max_input_tokens/total_output_tokens.
+    if reasoning_msgs:
+        rec.extra["reasoning_msgs"] = reasoning_msgs
+        rec.extra["reasoning_chars_total"] = reasoning_chars_total
+        rec.extra["reasoning_chars_max"] = reasoning_chars_max
+        rec.extra["reasoning_ratio"] = round(reasoning_chars_total / max(output_chars_total, 1), 2)
     if assistant_errors:
         rec.extra["assistant_errors"] = assistant_errors
     if pending:

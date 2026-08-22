@@ -19,9 +19,28 @@ SAFETY CONTRACT — the whole reason this module exists:
 non-error tool outputs), and FAILS (exit 2) if any shingle appears in the digest AND can't be
 explained by a whitelisted field (see _verify docstring — two turns sharing a file path or
 command across a thinking block and its enacting tool call is expected source overlap, not a
-leak). It prints counts only — never content.
+leak). It prints counts only — never content. `--verify` is claude-only (see below).
 
-CLI:  python3 -m lib.trace_analytics.digest <trace.jsonl> <out.md> [--max-lines N] [--verify]
+LOCAL-MODEL CoT (dsh/opencode, 2026-08-22) — a SEPARATE, opt-in path, policy-gated the other way:
+the reasoning in dsh (`@deepseek-ai/dsh`) and OpenCode traces is the owner's own local
+DeepSeek-V4 (MIT-licensed weights) — analyzing it is allowed and encouraged. The ONLY restriction
+is where: that content must never enter an Anthropic-Fable/Claude context. `make_digest_dsh()` /
+`make_digest_opencode()` build the SAME kind of sanitized digest (prompts, tool calls, errors —
+reasoning dropped by default, exactly like the claude path), but accept `include_reasoning=True`
+to ALSO render bounded CoT excerpts (first/last 200 chars per reasoning block, capped at 150
+excerpt lines) under a clearly marked `## reasoning (local model — codex/local analysis only)`
+section. The CLI enforces the gate: `--include-reasoning` is a hard error for `--format
+claude|codex`. A digest WITHOUT `--include-reasoning` still carries the NUMERIC reasoning stats
+(`reasoning_msgs`, `reasoning_chars_total`, `reasoning_ratio`) in its header — those are lengths,
+never text, and are safe in any context, exactly like `lib/trace_analytics/core.py`'s
+REASONING_HEAVY flag. Callers that DO include reasoning content must route it to `codex exec` or
+read it locally — never to a Claude/Fable session (see skills/trace-triage/scripts/trace_triage.sh
+and docs/trace-analytics.md, "Local-model CoT analytics").
+
+CLI:  python3 -m lib.trace_analytics.digest <trace> <out.md> [--format claude|dsh|opencode]
+                                            [--max-lines N] [--verify] [--include-reasoning]
+      (--format defaults to claude, the original single-format shape of this CLI; codex has no
+      digest reader yet. opencode's <trace> is 'dbpath#session_id', or pass --session-id.)
 """
 from __future__ import annotations
 
@@ -423,24 +442,575 @@ def make_digest(path, out, max_lines: int = 400, verify: bool = False) -> dict:
     return stats
 
 
+# ================================================================================================
+# LOCAL-MODEL CoT (dsh / opencode) — see module docstring "LOCAL-MODEL CoT" section for the policy.
+# The turn-rendering algorithm below (_shared_call_line / _shared_turn_block / _shared_render_body)
+# is a verbatim copy of _render()'s nested call_line/turn_block/truncation logic, lifted to module
+# scope so make_digest_dsh/make_digest_opencode can reuse it WITHOUT touching _parse/_render/_verify
+# (the existing claude path stays byte-for-byte as it was).
+# ================================================================================================
+
+REASONING_SECTION_HEADER = "## reasoning (local model — codex/local analysis only)"
+_REASONING_EXCERPT_CAP = 150     # total excerpt LINES across one digest (spec: "capped 150 lines")
+_REASONING_CAPABLE_FORMATS = ("dsh", "opencode")
+
+
+def _reasoning_excerpt(text: str, per_side: int = 200) -> str:
+    """First/last `per_side` chars of one reasoning block, each independently redacted+collapsed.
+    This is the ONLY function in this module that ever copies reasoning TEXT (as opposed to just its
+    length) — called only when the caller explicitly asked for --include-reasoning on a dsh/opencode
+    digest; see main()'s --format gate."""
+    t = _WS.sub(" ", (text or "")).strip()
+    if not t:
+        return ""
+    if len(t) <= per_side * 2:
+        return _one_line(t, per_side * 2)
+    head = _one_line(t[:per_side], per_side)
+    tail = _one_line(t[-per_side:], per_side)
+    return f"{head} … [{len(t)} chars total] … {tail}"
+
+
+def _render_reasoning_section(excerpts: list[tuple[int, str]]) -> str:
+    lines = [REASONING_SECTION_HEADER, "",
+            "Local-model (DeepSeek-V4, MIT-licensed weights the owner runs locally) chain-of-thought "
+            "excerpts. Owned locally; analyze locally or via `codex exec` only — NEVER paste this "
+            "section into a Claude/Fable context (docs/trace-analytics.md, \"Local-model CoT analytics\")."]
+    shown = excerpts[:_REASONING_EXCERPT_CAP]
+    for turn_no, excerpt in shown:
+        lines.append(f'- Turn {turn_no}: "{excerpt}"')
+    if len(excerpts) > len(shown):
+        lines.append(f"... {len(excerpts) - len(shown)} more reasoning excerpt(s) omitted "
+                     f"(capped at {_REASONING_EXCERPT_CAP})")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _shared_call_line(i: int, c: _Call) -> str:
+    status = "ok" if c.ok else ("ERR" if c.ok is False else "?")
+    s = f"- {i}. {c.name}({c.args}) -> {status}"
+    if c.ok is False and c.err:
+        s += f" :: {c.err}"
+    return s
+
+
+def _shared_turn_block(k: int, tr: dict, collapse: bool) -> list[str]:
+    ncalls = sum(1 for kd, _ in tr["entries"] if kd == "t")
+    nerr = sum(1 for kd, p in tr["entries"] if kd == "t" and p.ok is False)
+    out = [f"## Turn {k} ({tr['amsgs']} asst msgs, {ncalls} calls, {nerr} errors)",
+           f"PROMPT: {tr['prompt']}"]
+    i = 0
+    entries = tr["entries"]
+    j = 0
+    while j < len(entries):
+        kind, p = entries[j]
+        if kind == "a":
+            out.append(f'- a: "{p}"')
+            j += 1
+            continue
+        if collapse:
+            run = [p]
+            jj = j + 1
+            while jj < len(entries):
+                k2, p2 = entries[jj]
+                if k2 == "t" and p2.name == p.name and p2.ok is not False and p.ok is not False:
+                    run.append(p2)
+                    jj += 1
+                else:
+                    break
+            if len(run) >= 3:
+                i += 1
+                first_i = i
+                i += len(run) - 1
+                out.append(f"- {first_i}-{i}. {p.name} x{len(run)} ok (first: {p.args})")
+                j = jj
+                continue
+        i += 1
+        out.append(_shared_call_line(i, p))
+        j += 1
+    out.append("")
+    return out
+
+
+def _shared_render_body(head: list[str], turns: list[dict], max_lines: int, total_calls: int) -> str:
+    """Try uncollapsed, then collapsed runs of >=3 identical ok calls, then hard-truncate with
+    one-line per-turn summaries. `head` is the format-specific frontmatter+histogram, already built."""
+    for collapse in (False, True):
+        lines = list(head)
+        for k, tr in enumerate(turns, 1):
+            lines.extend(_shared_turn_block(k, tr, collapse))
+        if len(lines) <= max_lines:
+            return "\n".join(lines) + "\n"
+
+    lines = list(head)
+    k = 0
+    for k, tr in enumerate(turns, 1):
+        blk = _shared_turn_block(k, tr, True)
+        if len(lines) + len(blk) > max_lines - (len(turns) - k) - 2:
+            break
+        lines.extend(blk)
+    for k2 in range(k, len(turns) + 1):
+        if k2 < 1 or k2 > len(turns):
+            continue
+        tr = turns[k2 - 1]
+        ncalls = sum(1 for kd, _ in tr["entries"] if kd == "t")
+        nerr = sum(1 for kd, p in tr["entries"] if kd == "t" and p.ok is False)
+        lines.append(f"## Turn {k2} (SUMMARIZED: {ncalls} calls, {nerr} errors) PROMPT: {tr['prompt'][:80]}")
+        if len(lines) >= max_lines - 1:
+            break
+    lines.append(f"... digest truncated at {max_lines} lines ({len(turns)} turns, {total_calls} calls total; "
+                 f"header histogram is complete)")
+    return "\n".join(lines[:max_lines]) + "\n"
+
+
+# ---- dsh --------------------------------------------------------------------------------------
+
+def _parse_dsh(path: Path, include_reasoning: bool) -> dict:
+    """One self-contained pass over a dsh session log: reuses reader_dsh.iter_records (decode +
+    JSON-per-line) and reader_dsh._texts/_iso; the turn/call/reasoning aggregation below is
+    digest-specific rendering logic, mirroring _parse()'s shape for the claude format."""
+    from . import reader_dsh as RD
+
+    turns: list[dict] = []
+    by_id: dict[str, _Call] = {}
+    text_done: set[str] = set()
+    session_id = ""
+    cwd = ""
+    subagent = False
+    first_ts = last_ts = None
+    n_calls = 0
+    n_errors = 0
+    reasoning_msgs = 0
+    reasoning_chars_total = 0
+    reasoning_chars_max = 0
+    output_chars_total = 0              # SAME definition as reader_dsh.py's part-1 stats (sum of all
+    excerpts: list[tuple[int, str]] = []  # "text" part lengths) so this header's ratio matches the reader's
+
+    def turn_slot() -> dict:
+        if not turns:
+            turns.append({"prompt": "(pre-prompt/context)", "entries": [], "amsgs": 0})
+        return turns[-1]
+
+    header_seen = False
+    for rec in RD.iter_records(str(path)):
+        t = rec.get("type")
+        if not header_seen and t == "session":
+            header_seen = True
+            session_id = str(rec.get("id") or "")
+            cwd = str(rec.get("cwd") or "")
+            subagent = int(rec.get("delegationDepth") or 0) > 0
+            continue
+        d = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+        ts_ms = rec.get("time")
+        if isinstance(ts_ms, (int, float)):
+            first_ts = ts_ms if first_ts is None else min(first_ts, ts_ms)
+            last_ts = ts_ms if last_ts is None else max(last_ts, ts_ms)
+
+        if t == "user/message":
+            src = d.get("source") or {}
+            if src.get("kind") == "user":
+                body = "\n".join(RD._texts(d.get("content"))).strip()
+                turns.append({"prompt": _one_line(body, 300), "entries": [], "amsgs": 0})
+            continue
+
+        if t == "assistant/message":
+            turn_slot()["amsgs"] += 1
+            m = d.get("message") or {}
+            mid = str(m.get("id") or "")
+            turn_no = d.get("turn") or max(len(turns), 1)
+            has_reasoning = False
+            for p in m.get("content") or []:
+                if not isinstance(p, dict):
+                    continue
+                pt = p.get("type")
+                if pt == "reasoning":
+                    txt = p.get("text") if isinstance(p.get("text"), str) else ""
+                    ln = len(txt)
+                    if ln:
+                        reasoning_chars_total += ln
+                        reasoning_chars_max = max(reasoning_chars_max, ln)
+                        has_reasoning = True
+                        if include_reasoning:
+                            excerpts.append((turn_no, _reasoning_excerpt(txt)))
+                    continue
+                if pt == "text":
+                    txt = p.get("text")
+                    if isinstance(txt, str) and txt:
+                        output_chars_total += len(txt)          # ungated: matches the reader exactly
+                    if isinstance(txt, str) and mid not in text_done:
+                        fl = _first_line(txt, 120)
+                        if fl:
+                            text_done.add(mid)
+                            turn_slot()["entries"].append(("a", fl))
+                    continue
+                if pt == "tool-call":
+                    args = p.get("arguments")
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except Exception:
+                            pass
+                    call = _Call(str(p.get("name") or "?"), _args_compact(args))
+                    n_calls += 1
+                    turn_slot()["entries"].append(("t", call))
+                    cid = p.get("id")
+                    if cid:
+                        by_id[str(cid)] = call
+            if has_reasoning:
+                reasoning_msgs += 1
+            continue
+
+        if t == "tool/result":
+            m = d.get("message") or {}
+            for p in m.get("content") or []:
+                if not isinstance(p, dict) or p.get("type") != "tool-result":
+                    continue
+                cid = p.get("toolCallId")
+                call = by_id.get(str(cid)) if cid else None
+                err = bool(p.get("isError"))
+                if call is not None:
+                    if err and call.ok is not False:
+                        n_errors += 1
+                        call.err = _result_error_text(p.get("content"))
+                    call.ok = (not err) if call.ok is None else (call.ok and not err)
+                elif err:
+                    n_errors += 1
+            continue
+
+    ratio = round(reasoning_chars_total / max(output_chars_total, 1), 2) if reasoning_chars_total else 0.0
+    return {
+        "turns": turns, "session_id": session_id or path.stem, "cwd": cwd, "subagent": subagent,
+        "started": RD._iso(first_ts) if first_ts else None, "ended": RD._iso(last_ts) if last_ts else None,
+        "calls": n_calls, "errors": n_errors,
+        "reasoning_msgs": reasoning_msgs, "reasoning_chars_total": reasoning_chars_total,
+        "reasoning_chars_max": reasoning_chars_max, "reasoning_ratio": ratio, "excerpts": excerpts,
+    }
+
+
+def _render_dsh(parsed: dict, path: Path, max_lines: int, include_reasoning: bool) -> str:
+    turns = parsed["turns"]
+    hist: Counter = Counter()
+    err_hist: Counter = Counter()
+    steps = 0
+    for tr in turns:
+        steps += tr["amsgs"]
+        for kind, p in tr["entries"]:
+            if kind == "t":
+                steps += 1
+                hist[p.name] += 1
+                if p.ok is False:
+                    err_hist[p.name] += 1
+
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    sid = parsed["session_id"]
+    head = [
+        "---",
+        "harness: dsh",
+        f"session_id: {sid}",
+        f"id8: {sid[:8]}",
+        f"project: {parsed['cwd']}",
+        f"started: {parsed['started'] or ''}",
+        f"ended: {parsed['ended'] or ''}",
+        f"subagent: {str(parsed['subagent']).lower()}",
+        f"turns: {len(turns)}",
+        f"steps: {steps}",
+        f"tool_calls: {parsed['calls']}",
+        f"tool_errors: {parsed['errors']}",
+        f"reasoning_msgs: {parsed['reasoning_msgs']}",
+        f"reasoning_chars_total: {parsed['reasoning_chars_total']}",
+        f"reasoning_ratio: {parsed['reasoning_ratio']}",
+        f"source: {path}",
+        f"source_sha256: {sha}",
+        "sanitizer: trace_analytics.digest v1 (dsh) — reasoning TEXT dropped unless --include-reasoning "
+        "was passed (numeric reasoning_* stats above are always present); tool outputs always dropped",
+        "---",
+        "",
+        "Tools: " + (", ".join(f"{n}x{c}" for n, c in hist.most_common()) or "(none)"),
+        "Errors by tool: " + (", ".join(f"{n}x{c}" for n, c in err_hist.most_common()) or "(none)"),
+        "",
+    ]
+    text = _shared_render_body(head, turns, max_lines, parsed["calls"])
+    if include_reasoning and parsed["excerpts"]:
+        text = text.rstrip("\n") + "\n\n" + _render_reasoning_section(parsed["excerpts"])
+    return text
+
+
+def make_digest_dsh(path, out, max_lines: int = 400, include_reasoning: bool = False) -> dict:
+    """Stream dsh session log `path` into sanitized digest `out`. Numeric reasoning stats are always
+    in the header; reasoning EXCERPT TEXT is included only when include_reasoning=True."""
+    path = Path(path).expanduser()
+    out = Path(out).expanduser()
+    parsed = _parse_dsh(path, include_reasoning=include_reasoning)
+    text = _render_dsh(parsed, path, max_lines=max_lines, include_reasoning=include_reasoning)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    return {
+        "out": str(out), "lines": text.count("\n"), "turns": len(parsed["turns"]),
+        "tool_calls": parsed["calls"], "tool_errors": parsed["errors"],
+        "reasoning_msgs": parsed["reasoning_msgs"], "reasoning_ratio": parsed["reasoning_ratio"],
+        # the actual count WRITTEN to `out` (post _REASONING_EXCERPT_CAP truncation) — reasoning_msgs
+        # above is the uncapped total, matching how `turns`/`tool_calls` report uncapped totals too
+        "reasoning_excerpts_included": min(len(parsed["excerpts"]), _REASONING_EXCERPT_CAP) if include_reasoning else 0,
+    }
+
+
+# ---- opencode -----------------------------------------------------------------------------------
+
+def _parse_opencode(db_path: str, session_id: str, include_reasoning: bool) -> dict:
+    """One self-contained pass over ONE OpenCode session: reuses reader_opencode's
+    resolve_db/open_ro/_loads/_ms/_iso/_columns (connection + row decoding); the turn/call/reasoning
+    aggregation below is digest-specific rendering logic, scoped to a single session_id."""
+    from . import reader_opencode as RO
+
+    db = RO.resolve_db(db_path)
+    conn, _how = RO.open_ro(db)
+    try:
+        srow = conn.execute("select * from session where id=?", (session_id,)).fetchone()
+        if srow is None:
+            raise ValueError(f"no session {session_id!r} in {db}")
+        scols = RO._columns(conn, "session")
+        g = (lambda k: srow[k] if k in scols else None)
+        cwd = str(g("directory") or "")
+        subagent = bool(g("parent_id"))
+
+        parts_by_msg: dict[str, list[dict]] = {}
+        for prow in conn.execute(
+                "select message_id, data from part where session_id=? order by time_created, id", (session_id,)):
+            parts_by_msg.setdefault(str(prow["message_id"]), []).append(RO._loads(prow["data"]))
+
+        turns: list[dict] = []
+        turn = 0
+        n_calls = 0
+        n_errors = 0
+        reasoning_msgs = 0
+        reasoning_chars_total = 0
+        reasoning_chars_max = 0
+        output_chars_total = 0
+        excerpts: list[tuple[int, str]] = []
+        first_ms = last_ms = None
+
+        def turn_slot() -> dict:
+            if not turns:
+                turns.append({"prompt": "(pre-prompt/context)", "entries": [], "amsgs": 0})
+            return turns[-1]
+
+        for mrow in conn.execute(
+                "select id, time_created, time_updated, data from message where session_id=? "
+                "order by time_created, id", (session_id,)):
+            mid = str(mrow["id"])
+            m = RO._loads(mrow["data"])
+            role = m.get("role")
+            tc_ms = RO._ms(mrow["time_created"]) or RO._ms((m.get("time") or {}).get("created"))
+            if tc_ms:
+                first_ms = tc_ms if first_ms is None else min(first_ms, tc_ms)
+                last_ms = tc_ms if last_ms is None else max(last_ms, tc_ms)
+            tu_ms = RO._ms(mrow["time_updated"])
+            if tu_ms:
+                last_ms = tu_ms if last_ms is None else max(last_ms, tu_ms)
+            parts = parts_by_msg.get(mid, [])
+
+            if role == "user":
+                text = "\n".join(str(p.get("text", "")) for p in parts
+                                 if p.get("type") == "text" and p.get("text") and not p.get("synthetic")).strip()
+                if not text:
+                    continue
+                turn += 1
+                turns.append({"prompt": _one_line(text, 300), "entries": [], "amsgs": 0})
+                continue
+
+            if role != "assistant":
+                continue
+            turn_slot()["amsgs"] += 1
+            has_reasoning = False
+            first_text_done = False
+            for p in parts:
+                ptype = p.get("type")
+                if ptype == "reasoning":
+                    txt = p.get("text")
+                    ln = len(txt) if isinstance(txt, str) else 0
+                    if ln:
+                        reasoning_chars_total += ln
+                        reasoning_chars_max = max(reasoning_chars_max, ln)
+                        has_reasoning = True
+                        if include_reasoning:
+                            excerpts.append((max(turn, 1), _reasoning_excerpt(txt)))
+                    continue
+                if ptype == "text":
+                    txt = p.get("text")
+                    if isinstance(txt, str) and txt and not p.get("synthetic"):
+                        output_chars_total += len(txt)          # ungated: matches the reader exactly
+                        if not first_text_done:
+                            fl = _first_line(txt, 120)
+                            if fl:
+                                first_text_done = True
+                                turn_slot()["entries"].append(("a", fl))
+                    continue
+                if ptype != "tool":
+                    continue
+                state = p.get("state") or {}
+                status = state.get("status")
+                call = _Call(str(p.get("tool") or "?"), _args_compact(state.get("input")))
+                n_calls += 1
+                if status == "error":
+                    call.ok = False
+                    call.err = _one_line(str(state.get("error") or ""), 160)
+                    n_errors += 1
+                elif status == "completed":
+                    call.ok = True
+                turn_slot()["entries"].append(("t", call))
+            if has_reasoning:
+                reasoning_msgs += 1
+
+        ratio = round(reasoning_chars_total / max(output_chars_total, 1), 2) if reasoning_chars_total else 0.0
+        return {
+            "turns": turns, "session_id": session_id, "cwd": cwd, "subagent": subagent,
+            "started": RO._iso(first_ms) if first_ms else None, "ended": RO._iso(last_ms) if last_ms else None,
+            "calls": n_calls, "errors": n_errors,
+            "reasoning_msgs": reasoning_msgs, "reasoning_chars_total": reasoning_chars_total,
+            "reasoning_chars_max": reasoning_chars_max, "reasoning_ratio": ratio, "excerpts": excerpts,
+        }
+    finally:
+        conn.close()
+
+
+def _render_opencode(parsed: dict, db_path: str, session_id: str, max_lines: int, include_reasoning: bool) -> str:
+    turns = parsed["turns"]
+    hist: Counter = Counter()
+    err_hist: Counter = Counter()
+    steps = 0
+    for tr in turns:
+        steps += tr["amsgs"]
+        for kind, p in tr["entries"]:
+            if kind == "t":
+                steps += 1
+                hist[p.name] += 1
+                if p.ok is False:
+                    err_hist[p.name] += 1
+
+    try:
+        sha = hashlib.sha256(Path(db_path).read_bytes()).hexdigest()[:16]
+    except OSError:
+        sha = "?"
+    sid = parsed["session_id"]
+    head = [
+        "---",
+        "harness: opencode",
+        f"session_id: {sid}",
+        f"id8: {sid[:8]}",
+        f"project: {parsed['cwd']}",
+        f"started: {parsed['started'] or ''}",
+        f"ended: {parsed['ended'] or ''}",
+        f"subagent: {str(parsed['subagent']).lower()}",
+        f"turns: {len(turns)}",
+        f"steps: {steps}",
+        f"tool_calls: {parsed['calls']}",
+        f"tool_errors: {parsed['errors']}",
+        f"reasoning_msgs: {parsed['reasoning_msgs']}",
+        f"reasoning_chars_total: {parsed['reasoning_chars_total']}",
+        f"reasoning_ratio: {parsed['reasoning_ratio']}",
+        f"source: {db_path}#{session_id}",
+        f"source_db_sha256: {sha}",
+        "sanitizer: trace_analytics.digest v1 (opencode) — reasoning TEXT dropped unless "
+        "--include-reasoning was passed (numeric reasoning_* stats above are always present); "
+        "tool outputs always dropped",
+        "---",
+        "",
+        "Tools: " + (", ".join(f"{n}x{c}" for n, c in hist.most_common()) or "(none)"),
+        "Errors by tool: " + (", ".join(f"{n}x{c}" for n, c in err_hist.most_common()) or "(none)"),
+        "",
+    ]
+    text = _shared_render_body(head, turns, max_lines, parsed["calls"])
+    if include_reasoning and parsed["excerpts"]:
+        text = text.rstrip("\n") + "\n\n" + _render_reasoning_section(parsed["excerpts"])
+    return text
+
+
+def make_digest_opencode(db_path, session_id: str, out, max_lines: int = 400,
+                         include_reasoning: bool = False) -> dict:
+    """Stream ONE OpenCode session (`db_path` + `session_id`) into sanitized digest `out`.
+    Never writes to the live db (reader_opencode.open_ro is read-only, copy-on-read fallback)."""
+    out = Path(out).expanduser()
+    parsed = _parse_opencode(str(db_path), str(session_id), include_reasoning=include_reasoning)
+    text = _render_opencode(parsed, str(db_path), str(session_id), max_lines=max_lines,
+                            include_reasoning=include_reasoning)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    return {
+        "out": str(out), "lines": text.count("\n"), "turns": len(parsed["turns"]),
+        "tool_calls": parsed["calls"], "tool_errors": parsed["errors"],
+        "reasoning_msgs": parsed["reasoning_msgs"], "reasoning_ratio": parsed["reasoning_ratio"],
+        # the actual count WRITTEN to `out` (post _REASONING_EXCERPT_CAP truncation) — reasoning_msgs
+        # above is the uncapped total, matching how `turns`/`tool_calls` report uncapped totals too
+        "reasoning_excerpts_included": min(len(parsed["excerpts"]), _REASONING_EXCERPT_CAP) if include_reasoning else 0,
+    }
+
+
+def _split_opencode_trace(trace: str) -> tuple[str, str]:
+    """'dbpath#session_id' -> (dbpath, session_id); split at the LAST '.db#' so a path containing an
+    incidental '#' before the db name doesn't confuse it (db always ends in DB_NAME = 'opencode.db')."""
+    if ".db#" in trace:
+        db, sid = trace.rsplit(".db#", 1)
+        return db + ".db", sid
+    if "#" in trace:
+        db, sid = trace.rsplit("#", 1)
+        return db, sid
+    raise SystemExit(f"--format opencode needs 'dbpath#session_id' as the trace arg (or --session-id); "
+                     f"got: {trace!r}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python3 -m lib.trace_analytics.digest",
-                                 description="Sanitized digest of one Claude session JSONL (no thinking, no tool output).")
-    ap.add_argument("trace")
+                                 description="Sanitized digest of one agent-trace session (no thinking/reasoning "
+                                             "content, no tool output, unless explicitly opted in via "
+                                             "--include-reasoning for the local-model dsh/opencode formats).")
+    ap.add_argument("trace", help="claude/codex: a .jsonl path. dsh: a session.jsonl[.zstd] path. "
+                                  "opencode: 'dbpath#session_id' (or pass a bare db path with --session-id).")
     ap.add_argument("out")
+    ap.add_argument("--format", choices=("claude", "codex", "opencode", "dsh"), default="claude",
+                    help="trace format (default claude — this CLI's original single-format shape)")
+    ap.add_argument("--session-id", help="opencode only: session id, if not embedded in `trace` as 'dbpath#id'")
     ap.add_argument("--max-lines", type=int, default=400)
-    ap.add_argument("--verify", action="store_true", help="shingle-check the digest against dropped content; exit 2 on leak")
+    ap.add_argument("--include-reasoning", action="store_true",
+                    help="dsh/opencode ONLY: also render local-model CoT excerpts. POLICY: this content must "
+                         "never reach a Claude/Fable context — pipe the result to `codex exec` or read it "
+                         "locally only. Hard error for --format claude|codex.")
+    ap.add_argument("--verify", action="store_true",
+                    help="claude only: shingle-check the digest against dropped content; exit 2 on leak")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
-    st = make_digest(a.trace, a.out, max_lines=a.max_lines, verify=a.verify)
+
+    if a.include_reasoning and a.format not in _REASONING_CAPABLE_FORMATS:
+        ap.error(f"--include-reasoning is only valid for --format dsh|opencode (local DeepSeek-V4 reasoning is "
+                 f"analyzable; Claude/Codex reasoning must never enter a digest) — got --format {a.format}")
+    if a.verify and a.format != "claude":
+        ap.error("--verify is only implemented for --format claude")
+
+    if a.format == "codex":
+        ap.error("no codex digest reader yet (lib/trace_analytics/digest.py implements claude/dsh/opencode only)")
+    elif a.format == "opencode":
+        if a.session_id:
+            db_path, session_id = a.trace, a.session_id
+        else:
+            db_path, session_id = _split_opencode_trace(a.trace)
+        st = make_digest_opencode(db_path, session_id, a.out, max_lines=a.max_lines,
+                                  include_reasoning=a.include_reasoning)
+    elif a.format == "dsh":
+        st = make_digest_dsh(a.trace, a.out, max_lines=a.max_lines, include_reasoning=a.include_reasoning)
+    else:  # claude — UNCHANGED from before --format existed
+        st = make_digest(a.trace, a.out, max_lines=a.max_lines, verify=a.verify)
+
     if not a.quiet:
-        line = f"digest: {st['out']} ({st['lines']} lines, {st['turns']} turns, {st['tool_calls']} calls, {st['tool_errors']} errors)"
+        line = (f"digest[{a.format}]: {st['out']} ({st['lines']} lines, {st['turns']} turns, "
+               f"{st['tool_calls']} calls, {st['tool_errors']} errors)")
+        if a.format in _REASONING_CAPABLE_FORMATS:
+            line += f" | reasoning: {st['reasoning_msgs']} msgs, ratio {st['reasoning_ratio']}x"
+            if a.include_reasoning:
+                line += f", {st['reasoning_excerpts_included']} excerpt(s) included"
         if "verify" in st:
             v = st["verify"]
             line += (f" | VERIFY {'PASS' if v['ok'] else 'FAIL'}: {v['hits']}/{v['forbidden_shingles']} forbidden shingles present"
                      f" (thinking_blocks={v['thinking_blocks']}, tool_outputs={v['tool_outputs']})")
         print(line)
-    if a.verify and not st["verify"]["ok"]:
+    if a.verify and "verify" in st and not st["verify"]["ok"]:
         return 2
     return 0
 

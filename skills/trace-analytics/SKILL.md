@@ -30,11 +30,12 @@ Outputs: `<out>/<format>-<YYYY-MM-DD>.md`, `<out>/<format>-<YYYY-MM-DD>.summary.
 (latest pointer), `<out>/candidates/<format>-<session8>.md`. One CHANGELOG line per non-dry run, inserted in the
 current day-section.
 
-## Flags (thresholds env-overridable: TA_LOOP_CONSEC, TA_LOOP_TOTAL, TA_LONG_TURN, TA_ERR_MIN, TA_ERR_PCT, TA_CTX_TOKENS, TA_MANY_STEPS)
+## Flags (thresholds env-overridable: TA_LOOP_CONSEC, TA_LOOP_TOTAL, TA_LONG_TURN, TA_ERR_MIN, TA_ERR_PCT, TA_CTX_TOKENS, TA_MANY_STEPS, TA_REASONING_RATIO)
 
 LOOP = same (tool,args) ≥3 consecutive or ≥5 in session · LONG_TURN = >15 steps in one user turn ·
 ERROR_HEAVY = ≥3 tool errors or ≥25 % of calls (pct rule from 4 calls up) · CONTEXT_HEAVY = peak context >150k tokens ·
-MANY_STEPS = >60 steps. Any flagged session becomes a candidate eval case.
+MANY_STEPS = >60 steps · REASONING_HEAVY (dsh/opencode only — local-model CoT length, never content) =
+reasoning chars >6x visible output chars. Any flagged session becomes a candidate eval case.
 
 ## Guardrails
 

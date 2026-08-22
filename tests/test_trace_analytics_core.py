@@ -158,6 +158,49 @@ def test_threshold_env_override():
     assert core.THRESHOLDS["LONG_TURN"] == 15
 
 
+def test_reasoning_heavy_flag_and_float_threshold():
+    """REASONING_HEAVY reads extra.reasoning_ratio (a NUMBER — dsh/opencode readers write it, never text).
+    Its threshold (TA_REASONING_RATIO, default 6.0) is a ratio, not a step/count, so an env override must
+    keep its fraction rather than being floored to an int like the other TA_* thresholds."""
+    core.reload_thresholds({})
+    try:
+        assert core.THRESHOLDS["REASONING_RATIO"] == 6.0
+        rec = SessionRecord(harness="dsh", session_id="s", path="p", extra={"reasoning_ratio": 6.01})
+        core.analyze_one(rec)
+        assert "REASONING_HEAVY" in rec.flags
+        rec2 = SessionRecord(harness="dsh", session_id="s2", path="p", extra={"reasoning_ratio": 6.0})
+        core.analyze_one(rec2)
+        assert "REASONING_HEAVY" not in rec2.flags               # threshold is strictly >, not >=
+        rec3 = SessionRecord(harness="opencode", session_id="s3", path="p")   # no reasoning fields at all
+        core.analyze_one(rec3)
+        assert rec3.flags == []
+        core.reload_thresholds({"TA_REASONING_RATIO": "2.5"})
+        assert core.THRESHOLDS["REASONING_RATIO"] == 2.5          # kept as a float, not int(2.5) == 2
+        rec4 = SessionRecord(harness="dsh", session_id="s4", path="p", extra={"reasoning_ratio": 3.0})
+        core.analyze_one(rec4)
+        assert "REASONING_HEAVY" in rec4.flags
+    finally:
+        core.reload_thresholds()
+
+
+def test_reasoning_totals_rollup():
+    """summarize()'s totals.reasoning_ratio is the correctly WEIGHTED cohort ratio (sum/sum), not an
+    average of per-session ratios — recovering each session's output-char count from
+    reasoning_chars_total / reasoning_ratio (exact by construction, see core._reasoning_totals)."""
+    r1 = SessionRecord(harness="dsh", session_id="a", path="p", extra={
+        "reasoning_msgs": 1, "reasoning_chars_total": 100, "reasoning_chars_max": 100, "reasoning_ratio": 2.0})
+    r2 = SessionRecord(harness="dsh", session_id="b", path="p", extra={
+        "reasoning_msgs": 2, "reasoning_chars_total": 50, "reasoning_chars_max": 40, "reasoning_ratio": 5.0})
+    r3 = SessionRecord(harness="claude", session_id="c", path="p")   # no reasoning at all
+    summ = core.summarize([r1, r2, r3], harness="mixed")
+    tot = summ["totals"]
+    assert tot["reasoning_msgs"] == 3
+    assert tot["reasoning_chars_total"] == 150
+    assert tot["reasoning_chars_max"] == 100
+    # r1's implied output = 100/2.0 = 50; r2's implied output = 50/5.0 = 10 -> pooled output = 60
+    assert tot["reasoning_ratio"] == round(150 / 60, 2) == 2.5
+
+
 def test_longest_turn_uses_assistant_msgs_by_turn():
     rec = SessionRecord(harness="claude", session_id="s", path="p",
                         tool_calls=[ToolCall("Read", "a", 1), ToolCall("Read", "b", 2)],

@@ -8,6 +8,10 @@ Flags (SPEC): LOOP = same (tool,args) >= LOOP_CONSEC consecutive OR >= LOOP_TOTA
 LONG_TURN = > LONG_TURN steps in one user turn; ERROR_HEAVY = tool_errors >= ERR_MIN or >= ERR_PCT % of calls
 (pct rule only once the session has >= ERR_PCT_MIN_CALLS calls, to keep 1-call/1-error sessions quiet);
 CONTEXT_HEAVY = max_input_tokens > CTX_TOKENS; MANY_STEPS = steps > MANY_STEPS.
+REASONING_HEAVY (2026-08-22, dsh/opencode only — local-model CoT) = extra.reasoning_ratio > REASONING_RATIO
+(reasoning chars / max(visible output chars, 1); default 6.0). reasoning_ratio is a NUMBER derived by the
+reader from CoT text length — never the text itself — so this flag, like the others, is safe to compute and
+report anywhere; only the CoT *content* is gated (lib/trace_analytics/digest.py --include-reasoning).
 
 Cache replay (2026-08-22): a record replayed from the state file (extra.cached) keeps its parsed numbers but its
 `flags` are RECOMPUTED by analyze() from the stored derived numbers (steps, extra.tool_calls_n, tool_errors,
@@ -32,26 +36,33 @@ _DEFAULTS = {
     "ERR_PCT_MIN_CALLS": 4,
     "CTX_TOKENS": 150000,
     "MANY_STEPS": 60,
+    "REASONING_RATIO": 6.0,   # a ratio, not a count — kept as float end-to-end; see reload_thresholds()
 }
-THRESHOLDS: dict[str, int] = dict(_DEFAULTS)
+THRESHOLDS: dict[str, int | float] = dict(_DEFAULTS)
 
-FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS")
+FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS", "REASONING_HEAVY")
 
 # Bump when record_to_cache() gains a field the re-flag path needs; older entries are re-parsed.
 CACHE_VERSION = 2
 _REFLAG_EXTRA_KEYS = ("max_consecutive", "tool_calls_n")
 
 
-def reload_thresholds(env: dict | None = None) -> dict[str, int]:
-    """Re-read TA_<NAME> overrides from env (default os.environ). Bad values are ignored."""
+def reload_thresholds(env: dict | None = None) -> dict[str, int | float]:
+    """Re-read TA_<NAME> overrides from env (default os.environ). Bad values are ignored.
+
+    Overrides are cast to the same type as the default: int for step/count thresholds (unchanged
+    behavior), float for ratio thresholds (REASONING_RATIO) so e.g. TA_REASONING_RATIO=4.5 keeps
+    its fraction instead of being floored to 4.
+    """
     env = os.environ if env is None else env
     for k, v in _DEFAULTS.items():
         raw = env.get(f"TA_{k}")
         if raw is None or raw == "":
             THRESHOLDS[k] = v
             continue
+        caster = float if isinstance(v, float) else (lambda x: int(float(x)))
         try:
-            THRESHOLDS[k] = int(float(raw))
+            THRESHOLDS[k] = caster(raw)
         except ValueError:
             THRESHOLDS[k] = v
     return THRESHOLDS
@@ -116,6 +127,9 @@ def flags_for(rec: SessionRecord, max_consec: int) -> list[str]:
         out.append("CONTEXT_HEAVY")
     if rec.steps > T["MANY_STEPS"]:
         out.append("MANY_STEPS")
+    rr = rec.extra.get("reasoning_ratio") if isinstance(rec.extra, dict) else None
+    if isinstance(rr, (int, float)) and rr > T["REASONING_RATIO"]:
+        out.append("REASONING_HEAVY")
     return out
 
 
@@ -235,10 +249,46 @@ def session_row(rec: SessionRecord) -> dict:
         "longest_turn": rec.longest_turn_steps,
         "max_input_tokens": rec.max_input_tokens,
         "total_output_tokens": rec.total_output_tokens,
+        "reasoning_msgs": rec.extra.get("reasoning_msgs", 0) if isinstance(rec.extra, dict) else 0,
+        "reasoning_chars_total": rec.extra.get("reasoning_chars_total", 0) if isinstance(rec.extra, dict) else 0,
+        "reasoning_chars_max": rec.extra.get("reasoning_chars_max", 0) if isinstance(rec.extra, dict) else 0,
+        "reasoning_ratio": rec.extra.get("reasoning_ratio", 0.0) if isinstance(rec.extra, dict) else 0.0,
         "flags": list(rec.flags),
         "subagent": rec.subagent,
         "path": rec.path,
         "cached": bool(rec.extra.get("cached")) if isinstance(rec.extra, dict) else False,
+    }
+
+
+def _reasoning_totals(records: list[SessionRecord]) -> dict:
+    """Roll up the per-session reasoning length stats into a cohort-wide total (numbers only).
+
+    reasoning_ratio is defined per-session as reasoning_chars_total / max(output_chars_total, 1), so
+    whenever a session has reasoning (reasoning_chars_total > 0) that ratio is always > 0 and
+    max(output_chars_total, 1) can be recovered exactly as reasoning_chars_total / reasoning_ratio —
+    no separate output-chars field needs to be stored to compute the correctly weighted cohort ratio
+    (sum of reasoning chars / sum of output chars, not an average-of-ratios).
+    """
+    msgs = chars_total = 0
+    chars_max = 0
+    out_chars = 0.0
+    for r in records:
+        extra = r.extra if isinstance(r.extra, dict) else {}
+        m = int(extra.get("reasoning_msgs", 0) or 0)
+        if not m:
+            continue
+        ct = int(extra.get("reasoning_chars_total", 0) or 0)
+        msgs += m
+        chars_total += ct
+        chars_max = max(chars_max, int(extra.get("reasoning_chars_max", 0) or 0))
+        ratio = extra.get("reasoning_ratio")
+        if isinstance(ratio, (int, float)) and ratio > 0:
+            out_chars += ct / ratio
+    return {
+        "reasoning_msgs": msgs,
+        "reasoning_chars_total": chars_total,
+        "reasoning_chars_max": chars_max,
+        "reasoning_ratio": round(chars_total / max(out_chars, 1), 2) if chars_total else 0.0,
     }
 
 
@@ -279,6 +329,7 @@ def summarize(records: list[SessionRecord], *, harness: str = "", root: str = ""
             "wall_s": round(sum(r.wall_s or 0 for r in records), 1),
             "max_input_tokens": max(tok_in) if tok_in else None,
             "total_output_tokens": sum(tok_out) if tok_out else None,
+            **_reasoning_totals(records),
         },
         "tool_histogram": tools.most_common(top_tools),
         "tool_histogram_full_n": len(tools),
