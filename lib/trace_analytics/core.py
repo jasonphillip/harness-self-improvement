@@ -1,0 +1,264 @@
+"""trace_analytics.core — derived metrics + flags over SessionRecords (2026-08-22).
+
+analyze(records)  -> fills tool_calls_by_name, repeated_identical, longest_turn_steps, flags (in place; returns list)
+summarize(records, **meta) -> dict with totals, tool histogram, per-session rows, outliers (the summary.json shape)
+
+Thresholds live in THRESHOLDS and are overridable by env TA_* (read at import; call reload_thresholds() to re-read).
+Flags (SPEC): LOOP = same (tool,args) >= LOOP_CONSEC consecutive OR >= LOOP_TOTAL in session;
+LONG_TURN = > LONG_TURN steps in one user turn; ERROR_HEAVY = tool_errors >= ERR_MIN or >= ERR_PCT % of calls
+(pct rule only once the session has >= ERR_PCT_MIN_CALLS calls, to keep 1-call/1-error sessions quiet);
+CONTEXT_HEAVY = max_input_tokens > CTX_TOKENS; MANY_STEPS = steps > MANY_STEPS.
+"""
+from __future__ import annotations
+
+import os
+from collections import Counter
+from typing import Iterable
+
+from .model import SessionRecord, ToolCall
+
+_DEFAULTS = {
+    "LOOP_CONSEC": 3,
+    "LOOP_TOTAL": 5,
+    "LONG_TURN": 15,
+    "ERR_MIN": 3,
+    "ERR_PCT": 25,
+    "ERR_PCT_MIN_CALLS": 4,
+    "CTX_TOKENS": 150000,
+    "MANY_STEPS": 60,
+}
+THRESHOLDS: dict[str, int] = dict(_DEFAULTS)
+
+FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS")
+
+
+def reload_thresholds(env: dict | None = None) -> dict[str, int]:
+    """Re-read TA_<NAME> overrides from env (default os.environ). Bad values are ignored."""
+    env = os.environ if env is None else env
+    for k, v in _DEFAULTS.items():
+        raw = env.get(f"TA_{k}")
+        if raw is None or raw == "":
+            THRESHOLDS[k] = v
+            continue
+        try:
+            THRESHOLDS[k] = int(float(raw))
+        except ValueError:
+            THRESHOLDS[k] = v
+    return THRESHOLDS
+
+
+reload_thresholds()
+
+
+# ---------------------------------------------------------------- per-session metrics
+
+def repeat_stats(calls: list[ToolCall]) -> tuple[int, int]:
+    """(max count of one (name,args_hash) in session, longest consecutive run of the same (name,args_hash))."""
+    if not calls:
+        return 0, 0
+    total = Counter((c.name, c.args_hash) for c in calls)
+    max_total = max(total.values())
+    run = best = 1
+    prev = (calls[0].name, calls[0].args_hash)
+    for c in calls[1:]:
+        key = (c.name, c.args_hash)
+        if key == prev:
+            run += 1
+        else:
+            run = 1
+            prev = key
+        best = max(best, run)
+    return max_total, best
+
+
+def longest_turn(rec: SessionRecord) -> int:
+    """Steps in the busiest user turn = tool calls in the turn + assistant messages in the turn.
+
+    Assistant-messages-per-turn is reader-optional: `extra["assistant_msgs_by_turn"]` = {turn: n}.
+    Without it, only tool calls are counted (a lower bound).
+    """
+    per_turn: Counter = Counter()
+    for c in rec.tool_calls:
+        per_turn[int(c.turn)] += 1
+    amt = rec.extra.get("assistant_msgs_by_turn") if isinstance(rec.extra, dict) else None
+    if isinstance(amt, dict):
+        for t, n in amt.items():
+            try:
+                per_turn[int(t)] += int(n)
+            except (TypeError, ValueError):
+                continue
+    return max(per_turn.values()) if per_turn else 0
+
+
+def flags_for(rec: SessionRecord, max_consec: int) -> list[str]:
+    T = THRESHOLDS
+    out: list[str] = []
+    n_calls = len(rec.tool_calls) if rec.tool_calls else int(rec.extra.get("tool_calls_n", 0) or 0)
+    if max_consec >= T["LOOP_CONSEC"] or rec.repeated_identical >= T["LOOP_TOTAL"]:
+        out.append("LOOP")
+    if rec.longest_turn_steps > T["LONG_TURN"]:
+        out.append("LONG_TURN")
+    if rec.tool_errors >= T["ERR_MIN"] or (
+        n_calls >= T["ERR_PCT_MIN_CALLS"] and rec.tool_errors * 100 >= T["ERR_PCT"] * n_calls
+    ):
+        out.append("ERROR_HEAVY")
+    if rec.max_input_tokens is not None and rec.max_input_tokens > T["CTX_TOKENS"]:
+        out.append("CONTEXT_HEAVY")
+    if rec.steps > T["MANY_STEPS"]:
+        out.append("MANY_STEPS")
+    return out
+
+
+def analyze_one(rec: SessionRecord) -> SessionRecord:
+    """Fill derived fields on one record (in place). Cached records (extra.cached) are left as-is."""
+    if isinstance(rec.extra, dict) and rec.extra.get("cached"):
+        return rec
+    rec.tool_calls_by_name = dict(Counter(c.name for c in rec.tool_calls).most_common())
+    rec.repeated_identical, max_consec = repeat_stats(rec.tool_calls)
+    rec.extra["max_consecutive"] = max_consec
+    rec.longest_turn_steps = longest_turn(rec)
+    if not rec.steps:
+        rec.steps = rec.assistant_msgs + len(rec.tool_calls)
+    rec.flags = flags_for(rec, max_consec)
+    return rec
+
+
+def analyze(records: Iterable[SessionRecord]) -> list[SessionRecord]:
+    return [analyze_one(r) for r in records]
+
+
+# ---------------------------------------------------------------- cache helpers
+
+_RECORD_FIELDS = ("harness", "session_id", "path", "project", "started", "ended", "wall_s", "turns",
+                  "assistant_msgs", "steps", "tool_errors", "max_input_tokens", "total_output_tokens",
+                  "first_prompt", "subagent", "extra", "tool_calls_by_name", "repeated_identical",
+                  "longest_turn_steps", "flags")
+
+
+def record_to_cache(rec: SessionRecord) -> dict:
+    """Serializable form for the state file: to_dict() (tool_calls -> count) minus the cached marker."""
+    d = rec.to_dict()
+    extra = dict(d.get("extra") or {})
+    extra.pop("cached", None)
+    extra["tool_calls_n"] = len(rec.tool_calls) if rec.tool_calls else int(extra.get("tool_calls_n", 0) or 0)
+    d["extra"] = extra
+    return d
+
+
+def record_from_dict(d: dict) -> SessionRecord:
+    """Rebuild a SessionRecord from a cached dict. tool_calls are NOT restored (count in extra.tool_calls_n)."""
+    kw = {k: d.get(k) for k in _RECORD_FIELDS if k in d}
+    kw.setdefault("harness", "?")
+    kw.setdefault("session_id", "?")
+    kw.setdefault("path", "")
+    kw["extra"] = dict(kw.get("extra") or {})
+    if isinstance(d.get("tool_calls"), int):
+        kw["extra"].setdefault("tool_calls_n", d["tool_calls"])
+    kw["tool_calls_by_name"] = dict(kw.get("tool_calls_by_name") or {})
+    kw["flags"] = list(kw.get("flags") or [])
+    for k in ("turns", "assistant_msgs", "steps", "tool_errors", "repeated_identical", "longest_turn_steps"):
+        kw[k] = int(kw.get(k) or 0)
+    kw["subagent"] = bool(kw.get("subagent"))
+    kw["project"] = kw.get("project") or ""
+    kw["first_prompt"] = kw.get("first_prompt") or ""
+    rec = SessionRecord(**kw)
+    rec.tool_calls = []
+    return rec
+
+
+# ---------------------------------------------------------------- roll-up
+
+def _n_calls(rec: SessionRecord) -> int:
+    if rec.tool_calls:
+        return len(rec.tool_calls)
+    return int(rec.extra.get("tool_calls_n", 0) or 0) if isinstance(rec.extra, dict) else 0
+
+
+def session_row(rec: SessionRecord) -> dict:
+    return {
+        "id8": (rec.session_id or "")[:8],
+        "session_id": rec.session_id,
+        "harness": rec.harness,
+        "project": rec.project,
+        "started": rec.started,
+        "ended": rec.ended,
+        "wall_s": rec.wall_s,
+        "turns": rec.turns,
+        "assistant_msgs": rec.assistant_msgs,
+        "steps": rec.steps,
+        "tool_calls": _n_calls(rec),
+        "tool_errors": rec.tool_errors,
+        "repeat_max": rec.repeated_identical,
+        "max_consecutive": rec.extra.get("max_consecutive", 0) if isinstance(rec.extra, dict) else 0,
+        "longest_turn": rec.longest_turn_steps,
+        "max_input_tokens": rec.max_input_tokens,
+        "total_output_tokens": rec.total_output_tokens,
+        "flags": list(rec.flags),
+        "subagent": rec.subagent,
+        "path": rec.path,
+        "cached": bool(rec.extra.get("cached")) if isinstance(rec.extra, dict) else False,
+    }
+
+
+def summarize(records: list[SessionRecord], *, harness: str = "", root: str = "", since: str | None = None,
+              generated: str | None = None, skipped_unchanged: int = 0, top_tools: int = 15,
+              extra_meta: dict | None = None) -> dict:
+    """Build the summary dict (same numbers the markdown report prints; serialized as summary.json)."""
+    rows = sorted((session_row(r) for r in records), key=lambda r: (-r["steps"], r["id8"]))
+    tools: Counter = Counter()
+    for r in records:
+        tools.update(r.tool_calls_by_name)
+    flag_counts: Counter = Counter()
+    for r in records:
+        flag_counts.update(r.flags)
+    n_calls = sum(_n_calls(r) for r in records)
+    n_errors = sum(r.tool_errors for r in records)
+    tok_in = [r.max_input_tokens for r in records if r.max_input_tokens]
+    tok_out = [r.total_output_tokens for r in records if r.total_output_tokens]
+    flagged = [r for r in rows if r["flags"]]
+    summary = {
+        "harness": harness,
+        "root": root,
+        "since": since,
+        "generated": generated,
+        "thresholds": dict(THRESHOLDS),
+        "sessions": len(records),
+        "sessions_cached": sum(1 for r in rows if r["cached"]),
+        "skipped_unchanged": skipped_unchanged,
+        "subagent_sessions": sum(1 for r in records if r.subagent),
+        "projects": len({r.project for r in records if r.project}),
+        "totals": {
+            "turns": sum(r.turns for r in records),
+            "assistant_msgs": sum(r.assistant_msgs for r in records),
+            "steps": sum(r.steps for r in records),
+            "tool_calls": n_calls,
+            "tool_errors": n_errors,
+            "error_pct": round(100.0 * n_errors / n_calls, 1) if n_calls else 0.0,
+            "wall_s": round(sum(r.wall_s or 0 for r in records), 1),
+            "max_input_tokens": max(tok_in) if tok_in else None,
+            "total_output_tokens": sum(tok_out) if tok_out else None,
+        },
+        "tool_histogram": tools.most_common(top_tools),
+        "tool_histogram_full_n": len(tools),
+        "flag_counts": {f: flag_counts.get(f, 0) for f in FLAG_ORDER},
+        "flagged": len(flagged),
+        "sessions_table": rows,
+        "outliers": _outliers(rows),
+    }
+    if extra_meta:
+        summary.update(extra_meta)
+    return summary
+
+
+def _outliers(rows: list[dict]) -> dict:
+    def top(key, n=5, pred=None):
+        xs = [r for r in rows if (r.get(key) or 0) > 0 and (pred is None or pred(r))]
+        xs.sort(key=lambda r: -(r.get(key) or 0))
+        return [{"id8": r["id8"], "project": r["project"], key: r[key], "flags": r["flags"]} for r in xs[:n]]
+    return {
+        "most_steps": top("steps"),
+        "most_tool_errors": top("tool_errors"),
+        "most_repeats": top("repeat_max", pred=lambda r: r["repeat_max"] >= 2),
+        "longest_turn": top("longest_turn"),
+        "largest_context": top("max_input_tokens"),
+    }

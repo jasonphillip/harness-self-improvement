@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# trace-analytics — cross-harness agent-trace analytics (Claude Code, Codex, OpenCode, dsh).
+#
+# Thin shim (same pattern as bin/corpus): resolves the skills repo from this script's REAL path
+# (so the ~/bin symlink works), runs the one CLI under the miniconda python. Local-only, read-only
+# over the trace stores; reports never contain tool output.
+#
+#   trace-analytics --format claude [--since 7d] [--dry-run]
+#   trace-analytics --all-formats                 # weekly timer entrypoint (Sun 22:00)
+#   trace-analytics --format claude --root ~/.claude/projects/<project-slug>   # one project
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+
+PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-}}"
+if [[ -z "$PY" ]]; then
+  if [[ -x "$HOME/miniconda3/bin/python3" ]]; then
+    PY="$HOME/miniconda3/bin/python3"
+  else
+    PY="python3"
+  fi
+fi
+
+exec "$PY" "$REPO/skills/trace-analytics/scripts/trace_analytics.py" "$@"
