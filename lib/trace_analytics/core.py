@@ -47,6 +47,15 @@ CACHE_VERSION = 2
 _REFLAG_EXTRA_KEYS = ("max_consecutive", "tool_calls_n")
 
 
+def id8(session_id):
+    """Short display id. Strips generic prefixes (dsh ids all start 'session-', which made [:8] collide)."""
+    sid = (session_id or "x")
+    for pre in ("session-", "ses_", "rollout-"):
+        if sid.startswith(pre) and len(sid) > len(pre) + 4:
+            sid = sid[len(pre):]
+            break
+    return sid[:8]
+
 def reload_thresholds(env: dict | None = None) -> dict[str, int | float]:
     """Re-read TA_<NAME> overrides from env (default os.environ). Bad values are ignored.
 
@@ -232,7 +241,7 @@ def _n_calls(rec: SessionRecord) -> int:
 
 def session_row(rec: SessionRecord) -> dict:
     return {
-        "id8": (rec.session_id or "")[:8],
+        "id8": id8(rec.session_id),
         "session_id": rec.session_id,
         "harness": rec.harness,
         "project": rec.project,

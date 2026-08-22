@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .core import THRESHOLDS, FLAG_ORDER, session_row
+from .core import THRESHOLDS, FLAG_ORDER, session_row, id8 as _core_id8
 from .model import SessionRecord
 
 _WHY = {
@@ -179,7 +179,7 @@ def candidate_markdown(rec: SessionRecord) -> str:
     L.append(f"path: {rec.path}")
     L.append("---")
     L.append("")
-    L.append(f"# Candidate eval case — {rec.harness} `{(rec.session_id or '')[:8]}`")
+    L.append(f"# Candidate eval case — {rec.harness} `{_core_id8(rec.session_id)}`")
     L.append("")
     L.append("## First prompt (redacted, truncated)")
     L.append("")
@@ -221,7 +221,7 @@ def write_candidates(out_dir: str | os.PathLike, flagged: list[SessionRecord]) -
     for rec in flagged:
         if not rec.flags:
             continue
-        name = f"{_safe(rec.harness)}-{_safe((rec.session_id or 'x')[:8])}.md"
+        name = f"{_safe(rec.harness)}-{_safe(_core_id8(rec.session_id))}.md"
         p = d / name
         p.write_text(candidate_markdown(rec), encoding="utf-8")
         written.append(str(p))

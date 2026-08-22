@@ -44,6 +44,8 @@ CLI:  python3 -m lib.trace_analytics.digest <trace> <out.md> [--format claude|ds
 """
 from __future__ import annotations
 
+from .core import id8 as _id8
+
 import argparse
 import hashlib
 import json
@@ -229,7 +231,7 @@ def _render(parsed: dict, path: Path, max_lines: int) -> str:
         "---",
         "harness: claude",
         f"session_id: {sid}",
-        f"id8: {sid[:8]}",
+        f"id8: {_id8(sid)}",
         f"project: {parsed['cwd']}",
         f"started: {parsed['started'] or ''}",
         f"ended: {parsed['ended'] or ''}",
@@ -706,7 +708,7 @@ def _render_dsh(parsed: dict, path: Path, max_lines: int, include_reasoning: boo
         "---",
         "harness: dsh",
         f"session_id: {sid}",
-        f"id8: {sid[:8]}",
+        f"id8: {_id8(sid)}",
         f"project: {parsed['cwd']}",
         f"started: {parsed['started'] or ''}",
         f"ended: {parsed['ended'] or ''}",
@@ -895,7 +897,7 @@ def _render_opencode(parsed: dict, db_path: str, session_id: str, max_lines: int
         "---",
         "harness: opencode",
         f"session_id: {sid}",
-        f"id8: {sid[:8]}",
+        f"id8: {_id8(sid)}",
         f"project: {parsed['cwd']}",
         f"started: {parsed['started'] or ''}",
         f"ended: {parsed['ended'] or ''}",
