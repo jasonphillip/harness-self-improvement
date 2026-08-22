@@ -8,6 +8,12 @@ Flags (SPEC): LOOP = same (tool,args) >= LOOP_CONSEC consecutive OR >= LOOP_TOTA
 LONG_TURN = > LONG_TURN steps in one user turn; ERROR_HEAVY = tool_errors >= ERR_MIN or >= ERR_PCT % of calls
 (pct rule only once the session has >= ERR_PCT_MIN_CALLS calls, to keep 1-call/1-error sessions quiet);
 CONTEXT_HEAVY = max_input_tokens > CTX_TOKENS; MANY_STEPS = steps > MANY_STEPS.
+
+Cache replay (2026-08-22): a record replayed from the state file (extra.cached) keeps its parsed numbers but its
+`flags` are RECOMPUTED by analyze() from the stored derived numbers (steps, extra.tool_calls_n, tool_errors,
+repeated_identical, extra.max_consecutive, longest_turn_steps, max_input_tokens) under the CURRENT thresholds —
+changing TA_* never requires a re-parse. Cached dicts carry `cache_version`; readers treat entries with a
+different version (or missing re-flag inputs) as stale via cache_record_ok() and re-parse the file.
 """
 from __future__ import annotations
 
@@ -30,6 +36,10 @@ _DEFAULTS = {
 THRESHOLDS: dict[str, int] = dict(_DEFAULTS)
 
 FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS")
+
+# Bump when record_to_cache() gains a field the re-flag path needs; older entries are re-parsed.
+CACHE_VERSION = 2
+_REFLAG_EXTRA_KEYS = ("max_consecutive", "tool_calls_n")
 
 
 def reload_thresholds(env: dict | None = None) -> dict[str, int]:
@@ -109,10 +119,27 @@ def flags_for(rec: SessionRecord, max_consec: int) -> list[str]:
     return out
 
 
+def cached_max_consecutive(rec: SessionRecord) -> int:
+    try:
+        return int(rec.extra.get("max_consecutive", 0) or 0) if isinstance(rec.extra, dict) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def reflag(rec: SessionRecord) -> SessionRecord:
+    """Recompute rec.flags from the stored derived numbers under the CURRENT thresholds (no tool_calls needed)."""
+    rec.flags = flags_for(rec, cached_max_consecutive(rec))
+    return rec
+
+
 def analyze_one(rec: SessionRecord) -> SessionRecord:
-    """Fill derived fields on one record (in place). Cached records (extra.cached) are left as-is."""
+    """Fill derived fields on one record (in place).
+
+    Cached records (extra.cached) keep their parsed numbers; only `flags` are recomputed (reflag) so a
+    threshold change (env TA_*) applies to replayed sessions too.
+    """
     if isinstance(rec.extra, dict) and rec.extra.get("cached"):
-        return rec
+        return reflag(rec)
     rec.tool_calls_by_name = dict(Counter(c.name for c in rec.tool_calls).most_common())
     rec.repeated_identical, max_consec = repeat_stats(rec.tool_calls)
     rec.extra["max_consecutive"] = max_consec
@@ -136,13 +163,28 @@ _RECORD_FIELDS = ("harness", "session_id", "path", "project", "started", "ended"
 
 
 def record_to_cache(rec: SessionRecord) -> dict:
-    """Serializable form for the state file: to_dict() (tool_calls -> count) minus the cached marker."""
+    """Serializable form for the state file: to_dict() (tool_calls -> count) minus the cached marker.
+
+    Always carries `cache_version` plus the re-flag inputs (extra.tool_calls_n, extra.max_consecutive).
+    """
     d = rec.to_dict()
     extra = dict(d.get("extra") or {})
     extra.pop("cached", None)
     extra["tool_calls_n"] = len(rec.tool_calls) if rec.tool_calls else int(extra.get("tool_calls_n", 0) or 0)
+    if "max_consecutive" not in extra:
+        extra["max_consecutive"] = repeat_stats(rec.tool_calls)[1] if rec.tool_calls else 0
     d["extra"] = extra
+    d["cache_version"] = CACHE_VERSION
     return d
+
+
+def cache_record_ok(d) -> bool:
+    """True if a cached record dict can be replayed: current cache_version + every re-flag input present.
+    Readers call this (in addition to their own mtime/stamp check) and re-parse the file when it is False."""
+    if not isinstance(d, dict) or d.get("cache_version") != CACHE_VERSION:
+        return False
+    extra = d.get("extra")
+    return isinstance(extra, dict) and all(k in extra for k in _REFLAG_EXTRA_KEYS)
 
 
 def record_from_dict(d: dict) -> SessionRecord:

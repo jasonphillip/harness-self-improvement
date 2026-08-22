@@ -264,7 +264,7 @@ def iter_files(root: str) -> Iterator[Path]:
 
 def iter_sessions(root: str = DEFAULT_ROOT, since: Optional[datetime] = None,
                   state: Optional[dict] = None) -> Iterator[SessionRecord]:
-    from .core import record_from_dict  # local import: keep reader importable standalone
+    from .core import record_from_dict, cache_record_ok  # local import: keep reader importable standalone
     since_ts = since.timestamp() if since else None
     for p in iter_files(root):
         try:
@@ -275,7 +275,7 @@ def iter_sessions(root: str = DEFAULT_ROOT, since: Optional[datetime] = None,
             continue
         key = str(p)
         cached = state.get(key) if isinstance(state, dict) else None
-        if isinstance(cached, dict) and cached.get("mtime") == st.st_mtime and isinstance(cached.get("record"), dict):
+        if isinstance(cached, dict) and cached.get("mtime") == st.st_mtime and cache_record_ok(cached.get("record")):
             rec = record_from_dict(cached["record"])
             rec.extra["cached"] = True
             yield rec

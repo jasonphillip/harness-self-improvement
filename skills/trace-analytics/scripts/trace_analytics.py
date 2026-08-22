@@ -8,6 +8,9 @@
 Readers are imported lazily: a missing reader (e.g. reader_opencode.py not yet written) prints
 "reader not available" and exits 0 for that format. Local-only, read-only over the trace stores.
 Reports never include tool output. Exit 0; prints the report path; --dry-run prints the per-session table.
+Cache: unchanged files replay from the state file (--state; --no-cache ignores it); replayed records are
+RE-FLAGGED under the current TA_* thresholds by core.analyze (2026-08-22), and entries with an older
+core.CACHE_VERSION are re-parsed — so changing a threshold never needs --no-cache.
 """
 from __future__ import annotations
 
@@ -155,7 +158,7 @@ def run_format(fmt: str, args) -> dict | None:
             if dt is not None and dt < since:
                 continue
         records.append(rec)
-    core.analyze(records)
+    core.analyze(records)   # fresh records: full derive; cached records: re-flag under current THRESHOLDS
     # write analyzed records back into the state (only for entries using the {"mtime": ...} dict convention)
     if not args.no_cache:
         for rec in records:

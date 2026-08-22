@@ -80,6 +80,15 @@ def _codex_lines(sid="01a0aaaa-0000-7000-8000-000000000000", cwd="/home/u/projec
                   "payload": {"type": "function_call_output", "call_id": f"c{i}",
                               "output": ("Process exited with code 1\nOutput:\nboom" if i == 0 else
                                          "Process exited with code 0\nOutput:\nfile")}})
+    # JS `exec` wrapper (custom_tool_call): the real command hides inside the JS string
+    L.append({"timestamp": "2026-08-20T12:00:08.100Z", "type": "response_item",
+              "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "j0",
+                          "input": 'const r = await tools.exec_command({cmd:"git status --short"}); text(r);\n'}})
+    L.append({"timestamp": "2026-08-20T12:00:08.200Z", "type": "response_item",
+              "payload": {"type": "custom_tool_call_output", "call_id": "j0", "output": "Process exited with code 0\nOutput:\n M x"}})
+    L.append({"timestamp": "2026-08-20T12:00:08.300Z", "type": "response_item",
+              "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "j1",
+                          "input": 'const r = await tools.web__run({search_query:[{q:"x"}]}); text(r);\n'}})
     L.append({"timestamp": "2026-08-20T12:00:09.000Z", "type": "event_msg",
               "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 12345},
                                                           "total_token_usage": {"output_tokens": 777}}}})
@@ -227,14 +236,95 @@ def test_reader_codex_end_to_end():
         assert r.session_id == "01a0aaaa-0000-7000-8000-000000000000"
         assert r.project == "/home/u/projects/cx"
         assert r.turns == 1, r.turns          # item + event = one turn; boilerplate item ignored
-        assert r.assistant_msgs == 1 and len(r.tool_calls) == 5 and r.tool_errors == 1
+        assert r.assistant_msgs == 1 and len(r.tool_calls) == 7 and r.tool_errors == 1
         assert r.max_input_tokens == 12345 and r.total_output_tokens == 777
         assert r.first_prompt == "list the repo"
         assert r.tool_calls[0].ok is False and r.tool_calls[1].ok is True
+        # shell-wrapper sub-names: exec_command{"cmd":"ls"} -> exec:ls; JS exec wrapper -> exec:git / exec:web__run
+        assert [c.name for c in r.tool_calls] == ["exec:ls"] * 5 + ["exec:git", "exec:web__run"]
+        assert r.extra["raw_tool_names"] == {"exec_command": 5, "exec": 2}
         core.analyze(recs)
+        assert r.tool_calls_by_name == {"exec:ls": 5, "exec:git": 1, "exec:web__run": 1}
         assert r.repeated_identical == 5 and r.extra["max_consecutive"] == 5
         assert "LOOP" in r.flags
         assert "boom" not in json.dumps(r.to_dict())
+        assert "git status" not in json.dumps(r.to_dict())   # arguments are hashed, never stored
+
+
+def test_codex_tool_subname():
+    f = reader_codex.tool_subname
+    assert f("exec", 'const r = await tools.exec_command({cmd:"sed -n \'1,8p\' /x && wc -l /y"});') == "exec:sed"
+    assert f("exec", 'const r = await tools.exec_command({\n  cmd: "FOO=1 /usr/bin/python3 - <<\'PY\'\\nprint(1)"') == "exec:python3"
+    assert f("exec", 'const r = await tools.exec_command({ command: `rg -n foo .` });') == "exec:rg"
+    assert f("exec", 'const r = await tools.exec_command({"cmd":"/usr/bin/sed -n \'1,2p\' x","workdir":"/w"});') == "exec:sed"
+    assert f("exec", 'const r = await tools.web__run({search_query:[{q:"x"}]});') == "exec:web__run"
+    assert f("exec", 'const patch = "*** Begin"; await tools.apply_patch({input: patch});') == "exec:apply_patch"
+    assert f("exec", 'const ms = ALL_TOOLS.filter(x => /thread/.test(x.name)); text(ms);') == "exec:js"
+    assert f("exec", "") == "exec:?" and f("exec", 'tools.exec_command({cmd:""})') == "exec:?"
+    assert f("exec_command", {"cmd": "git status", "workdir": "/x"}) == "exec:git"
+    assert f("exec_command", {"cmd": "bash -lc 'rg -n foo .'"}) == "exec:rg"
+    assert f("local_shell", {"type": "exec", "command": ["/bin/ls", "-la"]}) == "exec:ls"
+    assert f("shell", {"command": ["bash", "-lc", "cd /x && git log"]}) == "exec:cd"
+    assert f("update_plan", {"plan": []}) == "update_plan"          # non-shell tools untouched
+    assert f("apply_patch", "*** Begin Patch") == "apply_patch"
+
+
+def test_cache_reflag_with_current_thresholds():
+    """A record replayed from the state cache is re-flagged under the CURRENT TA_* thresholds (no re-parse)."""
+    core.reload_thresholds({})
+    try:
+        rec = SessionRecord(harness="claude", session_id="cafe0000-1", path="/x/a.jsonl", turns=1, assistant_msgs=2)
+        rec.tool_calls = [ToolCall(name="Bash", args_hash=f"h{i}", turn=1) for i in range(20)]
+        core.analyze([rec])
+        assert rec.longest_turn_steps == 20 and "LONG_TURN" in rec.flags and "LOOP" not in rec.flags
+        cached = core.record_to_cache(rec)
+        assert cached["cache_version"] == core.CACHE_VERSION and core.cache_record_ok(cached)
+        assert cached["extra"]["tool_calls_n"] == 20 and cached["extra"]["max_consecutive"] == 1
+        # same thresholds: replay keeps the flag
+        r2 = core.record_from_dict(json.loads(json.dumps(cached)))
+        r2.extra["cached"] = True
+        core.analyze([r2])
+        assert r2.flags == rec.flags and r2.tool_calls == []
+        # raised threshold: replay drops the flag without re-parsing
+        core.reload_thresholds({"TA_LONG_TURN": "999999"})
+        r3 = core.record_from_dict(json.loads(json.dumps(cached)))
+        r3.extra["cached"] = True
+        core.analyze([r3])
+        assert "LONG_TURN" not in r3.flags, r3.flags
+        # lowered LOOP threshold: the stored max_consecutive / repeated_identical drive the re-flag
+        core.reload_thresholds({"TA_LOOP_CONSEC": "1"})
+        r4 = core.record_from_dict(json.loads(json.dumps(cached)))
+        r4.extra["cached"] = True
+        core.analyze([r4])
+        assert "LOOP" in r4.flags
+        # stale cache entries (older cache_version / missing re-flag inputs) are NOT replayed
+        stale = dict(cached); stale["cache_version"] = 1
+        assert not core.cache_record_ok(stale)
+        stale2 = json.loads(json.dumps(cached)); stale2["extra"].pop("max_consecutive")
+        assert not core.cache_record_ok(stale2)
+        # end-to-end through the reader: a v1 entry in state is re-parsed, a v2 entry is replayed + re-flagged
+        core.reload_thresholds({})
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main = root / "-home-u-projects-demo" / "abcdef12-0000-0000-0000-000000000000.jsonl"
+            _write_jsonl(main, _claude_lines())
+            state: dict = {}
+            recs = core.analyze(list(reader_claude.iter_sessions(str(root), since=None, state=state)))
+            m = next(r for r in recs if not r.subagent)
+            assert "CONTEXT_HEAVY" in m.flags
+            state[m.path]["record"] = core.record_to_cache(m)
+            state[m.path]["record"]["cache_version"] = 1            # simulate a pre-2 state file
+            recs2 = list(reader_claude.iter_sessions(str(root), since=None, state=state))
+            m2 = next(r for r in recs2 if not r.subagent)
+            assert not m2.extra.get("cached") and len(m2.tool_calls) == 4   # stale -> re-parsed
+            core.analyze(recs2)
+            state[m2.path]["record"] = core.record_to_cache(m2)
+            core.reload_thresholds({"TA_CTX_TOKENS": "999999999"})
+            recs3 = core.analyze(list(reader_claude.iter_sessions(str(root), since=None, state=state)))
+            m3 = next(r for r in recs3 if not r.subagent)
+            assert m3.extra.get("cached") is True and "CONTEXT_HEAVY" not in m3.flags and "LOOP" in m3.flags
+    finally:
+        core.reload_thresholds()
 
 
 def test_report_and_candidates():

@@ -327,7 +327,7 @@ def parse_session(conn: sqlite3.Connection, srow: sqlite3.Row, db_path: str,
 def iter_sessions(root: str = DEFAULT_ROOT, since: Optional[datetime] = None,
                   state: Optional[dict] = None) -> Iterator[SessionRecord]:
     """Yield one SessionRecord per `session` row (newest activity first). Read-only."""
-    from .core import record_from_dict  # local import: keep reader importable standalone
+    from .core import record_from_dict, cache_record_ok  # local import: keep reader importable standalone
 
     db = resolve_db(root)
     db_path = str(db)
@@ -349,7 +349,7 @@ def iter_sessions(root: str = DEFAULT_ROOT, since: Optional[datetime] = None,
             key = f"{db_path}#{sid}"
             cached = state.get(key) if isinstance(state, dict) else None
             stamp = cached.get("time_updated", cached.get("mtime")) if isinstance(cached, dict) else None
-            if stamp == activity and isinstance(cached.get("record"), dict):
+            if stamp == activity and cache_record_ok(cached.get("record")):
                 rec = record_from_dict(cached["record"])
                 rec.extra["cached"] = True
                 yield rec

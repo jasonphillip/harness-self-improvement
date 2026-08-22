@@ -18,12 +18,17 @@ Local-only, read-only over the trace stores. **Reports never contain tool output
 | `skills/trace-analytics/scripts/trace_analytics.py` | the CLI (`--format`, `--all-formats`, `--root`, `--since`, `--out`, `--state`, `--candidates`, `--candidate-flags`, `--json`, `--dry-run`, `--no-changelog`, `--no-cache`) |
 | `bin/trace-analytics` | shim (resolves repo from real path, miniconda python); `~/bin/trace-analytics` symlink on host1 |
 | `systemd/user/trace-analytics.{service,timer}` | weekly, Sun 22:00 ET (before wiki-retro 23:30); installed + enabled on host1 2026-08-22 |
-| `tests/test_trace_analytics_core.py` | 9 tests (redaction, flags, env thresholds, both readers end-to-end incl. cache round-trip, report/candidates, CLI dry-run + changelog insertion) |
+| `tests/test_trace_analytics_core.py` | 11 tests (redaction, flags, env thresholds, both readers end-to-end incl. cache round-trip, cache re-flag under changed thresholds, Codex `exec:` sub-names, report/candidates, CLI dry-run + changelog insertion) |
 
 Outputs (default `~/trace-wiki/claude-auto/trace-analytics/`): `<format>-<YYYY-MM-DD>.md`,
 `<format>-<YYYY-MM-DD>.summary.json`, `<format>-summary.json` (latest pointer), `candidates/<format>-<session8>.md`.
 State: `~/.local/state/trace-analytics/<format>.json` = `{path: {"mtime", "record"}}` — unchanged files replay from
-the cached (already analyzed) record; the report counts them as "replayed from cache". CHANGELOG: one
+the cached (already analyzed) record; the report counts them as "replayed from cache". **Replayed records are
+re-flagged under the current `TA_*` thresholds** (2026-08-22): `core.analyze` recomputes `flags` from the stored
+derived numbers (steps, tool_calls_n, tool_errors, repeated_identical, max_consecutive, longest_turn_steps,
+max_input_tokens), so a threshold change takes effect on the next run without `--no-cache`. Cached dicts carry
+`cache_version` (= `core.CACHE_VERSION`, now 2); readers re-parse entries with a different version or missing
+re-flag inputs (`core.cache_record_ok`). CHANGELOG: one
 `- YYYY-MM-DD HH:MM | research | claude-auto/trace-analytics/<file> | …` line inserted at the top of the current
 day-section of `~/trace-wiki/CHANGELOG.md` (section created in descending order if absent; never a flat append).
 
@@ -82,7 +87,14 @@ Tests: `python3 tests/test_trace_analytics_core.py` → ALL PASSED (9). Timer: `
   "error-heavy". This is the one deliberate deviation from the literal SPEC wording.
 - Claude sub-agent files are separate sessions (1 turn each); their parent is in `extra.parent_session`, not rolled up.
 - Old-format inline sidechains (pre-subagents/ dirs) count their tool calls in the parent but not their prompts as turns.
-- Codex: `exec` (custom_tool_call) dominates the histogram because the JS-exec wrapper hides the real command; no
+- Codex shell wrappers get sub-names (2026-08-22): `exec` (custom_tool_call; JS `const r = await
+  tools.exec_command({cmd:"…"})`), `exec_command`/`shell` (function_call JSON `cmd`/`command`/`argv`) and
+  `local_shell_call` (`action.command[]`) appear in the histogram as `exec:<first-token>` — `exec:git`, `exec:python3`,
+  `exec:rg` (leading `VAR=…` skipped, `bash -lc "…"` unwrapped, path basename'd); a JS wrapper calling a non-shell
+  tool becomes `exec:<inner>` (`exec:web__run`, `exec:apply_patch`), plain JS with no `tools.X(` call `exec:js`, no
+  parsable command `exec:?`. Raw names stay in `extra.raw_tool_names` ({raw: n}); `args_hash` still hashes the raw
+  arguments, so repeat detection is unchanged. Field names verified on host1 rollouts 2026-08-22 (25 files:
+  `function_call exec_command` → `{"cmd","workdir",…}`; `custom_tool_call exec` → JS string `input`). Still no
   MCP-error detection; Codex sessions spawned by Claude Code are one turn each.
 - OpenCode and dsh roots do not exist on host1 (they live on host2); `--all-formats` skips them with a
   "root not found" line. Point `--root` at a synced copy, or run on host2 over SSH.
