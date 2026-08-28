@@ -32,9 +32,13 @@ def claude_sequences(pattern):
                     continue
                 c = (r.get("message") or {}).get("content")
                 if isinstance(c, list):
-                    for b in c:
-                        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name"):
-                            seq.append(b["name"])
+                    # 2026-08-28 (van der Aalst DFG critique): one assistant message may
+                    # carry PARALLEL tool calls — interleaving them as sequential steps
+                    # manufactures spurious cycles. Collapse each batch into one set-step.
+                    batch = sorted({b["name"] for b in c
+                                    if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name")})
+                    if batch:
+                        seq.append("+".join(batch))
         except OSError:
             continue
         if len(seq) >= 3:
@@ -73,7 +77,29 @@ def fitness(fsm, seqs):
 
 
 def cycle_rate(seq):
+    # NOTE: do NOT gate on this yet — parallel-heavy healthy sessions inflate it;
+    # calibrate against known-good sessions first (adversarial review 2026-08-28).
     return 1 - len(set(seq)) / max(len(seq), 1)
+
+
+def precision(fsm, seqs):
+    """Escaping-edges-style precision: of the FSM's allowed continuations at visited
+    states, what fraction gets used? (Fitness alone rewards overgeneral models.)"""
+    used = defaultdict(set)
+    visits = defaultdict(int)
+    for seq in seqs:
+        prev = "START"
+        for a in seq:
+            if a in fsm.get(prev, {}):
+                used[prev].add(a)
+                visits[prev] += 1
+            prev = a
+    num = den = 0.0
+    for st, n in visits.items():
+        allowed = len(fsm.get(st, {})) or 1
+        num += n * (len(used[st]) / allowed)
+        den += n
+    return num / max(den, 1)
 
 
 def main():
@@ -108,7 +134,8 @@ def main():
         f"total steps {sum(len(s) for s in seqs)}",
         f"- alphabet: {len(alphabet)} activity symbols",
         f"- FSM: {len(fsm)} states, {n_trans} transitions after pruning",
-        f"- fitness: held-out **{fit_hold:.4f}**, train {fit_train:.4f}",
+        f"- fitness: held-out **{fit_hold:.4f}**, train {fit_train:.4f}; "
+        f"precision (held-out) {precision(fsm, hold):.4f}",
         f"- cycle-rate distribution: median {crates[len(crates)//2]:.3f}, "
         f"p90 {crates[int(len(crates)*0.9)]:.3f}, max {crates[-1]:.3f}",
         "",
