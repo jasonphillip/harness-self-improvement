@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""skill-proposer — WikiSkill-style: propose skills-repo edits FROM consolidated pattern
+pages + the skill-impact ledger (never directly from raw traces). PROPOSE-ONLY: writes
+proposals to skills repo proposals/; a human (or a reviewing session) applies + records
+the outcome in SKILL-IMPACT.md.
+
+Engine: local host1 endpoint (air-gapped). Run weekly or on demand.
+"""
+import glob, json, os, time, urllib.request
+
+SKILLS = os.path.expanduser("~/projects/skills")
+PATTERNS = os.path.expanduser("~/trace-wiki/lessons/patterns")
+LEDGER = f"{SKILLS}/SKILL-IMPACT.md"
+PROPOSALS = f"{SKILLS}/proposals"
+ENDPOINT = "http://localhost:8010/v1"
+MODEL = "qwen3-30b-a3b"
+
+def read_all(pattern, cap):
+    txt = ""
+    for f in sorted(glob.glob(pattern)):
+        txt += f"\n\n=== {os.path.basename(f)} ===\n" + open(f, errors="replace").read()[:3000]
+        if len(txt) > cap:
+            break
+    return txt[:cap]
+
+def main():
+    os.makedirs(PROPOSALS, exist_ok=True)
+    patterns = read_all(f"{PATTERNS}/*.md", 16000)
+    ledger = open(LEDGER, errors="replace").read()[:4000] if os.path.exists(LEDGER) else ""
+    skill_index = "\n".join(sorted(os.path.basename(os.path.dirname(p))
+                            for p in glob.glob(f"{SKILLS}/skills/*/SKILL.md")))
+    prompt = (
+        "You are a skill proposer for a personal agent-skills repository. Below: the "
+        "repo's skill index, the skill-impact ledger (NEVER re-propose anything already "
+        "rejected there), and consolidated pattern pages (failure modes + workarounds).\n"
+        "Propose 0-3 skill edits (new skill or targeted edit to an existing one) that "
+        "would prevent a documented failure mode or capture a documented strategy. "
+        "Quality over quantity; propose 0 if nothing is warranted.\n"
+        "Return STRICT JSON: {\"proposals\": [{\"skill\": \"name-or-NEW:name\", "
+        "\"change\": \"2-4 sentence concrete edit\", \"source_pattern\": \"filename\", "
+        "\"rationale\": \"1-2 sentences\"}]}\n\n"
+        f"SKILL INDEX:\n{skill_index}\n\nLEDGER:\n{ledger}\n\nPATTERN PAGES:\n{patterns}")
+    body = json.dumps({"model": MODEL, "temperature": 0.2, "max_tokens": 900,
+                       "chat_template_kwargs": {"enable_thinking": False},
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    req = urllib.request.Request(ENDPOINT + "/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        txt = json.load(r)["choices"][0]["message"]["content"]
+    s, e = txt.find("{"), txt.rfind("}")
+    obj = json.loads(txt[s:e+1])
+    out = f"{PROPOSALS}/{time.strftime('%F')}-proposals.md"
+    with open(out, "w") as f:
+        f.write(f"# Skill proposals {time.strftime('%F')} (PROPOSE-ONLY — apply by hand, record outcome in SKILL-IMPACT.md)\n\n")
+        for p in obj.get("proposals", []):
+            f.write(f"## {p.get('skill')}\n- change: {p.get('change')}\n"
+                    f"- source: {p.get('source_pattern')}\n- rationale: {p.get('rationale')}\n\n")
+    print(f"{len(obj.get('proposals', []))} proposals -> {out}")
+
+if __name__ == "__main__":
+    main()
