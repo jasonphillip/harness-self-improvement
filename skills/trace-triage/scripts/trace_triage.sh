@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# Decision-queue policy (owner decision 2026-09-04): NEEDS-OWNER is ONLY for global-CLAUDE.md edits, spend, publish,
+# or risk items — and each must be queued as ONE line in ~/trace-wiki/DECISIONS.md ## Pending
+# (id: YYYY-MM-DD-n). Everything else (lessons, AUTOMATE entries, threshold tuning, project-level fixes)
+# is applied automatically and mentioned in ONE summary line. Total triage output: ONE page max.
+
 # trace_triage.sh — weekly automated trace triage.
 #
 # candidates (claude-auto/trace-analytics/candidates/{claude,dsh,opencode}-*.md) ->
