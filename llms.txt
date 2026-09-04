@@ -1,0 +1,12 @@
+# agent-trace-analytics
+
+> Early-stage tooling that converts AI coding-agent session traces into directly-follows state machines for behavioral comparison and failure-pattern analysis.
+
+## Project documentation
+
+- [README.md](README.md): States the project scope, extraction status, method, and recorded harness-level results.
+
+
+## Entry point
+
+- [fsm/fsm_traces.py](fsm/fsm_traces.py): Builds, prunes, evaluates, and reports a directly-follows state machine from JSONL traces.

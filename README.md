@@ -6,6 +6,16 @@ into ranked, quantified outliers (blocked tool-call retries, poll loops,
 rejected mid-flow questions, verification gaps), and turning those outliers
 into eval cases.
 
+## What this is, in one verifiable line
+
+This repo converts agent traces into directly-follows state machines with zero hyperparameters. <!-- Quantified claim sources: README.md; fsm/fsm_traces.py -->
+
+Last-activity right-congruence state merging.
+
+Verify it in `fsm/fsm_traces.py`.
+
+The canonical source is https://github.com/jasonphillip/agent-trace-analytics
+
 **Status: extraction in progress.** The working implementation runs privately
 across four harnesses (Claude Code, Codex, an OpenCode-based local stack, and a
 custom DeepSeek harness). Code lands here after scrubbing trace content — the
