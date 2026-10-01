@@ -31,9 +31,12 @@
 #   trace-triage --engine none          # print the assembled prompt(s), call no engine, exit 0
 #   trace-triage --limit 3              # only the first N candidates (smoke test)
 #   trace-triage --no-changelog         # skip the CHANGELOG line (dry runs)
+#   trace-triage --no-archive           # leave candidates/ as it is (dry runs)
 #
-# Read-only over the trace stores and the candidates directory; writes only under
-# claude-auto/trace-triage/ (digests/, triage-<date>.md) plus the one CHANGELOG line. A claude
+# Read-only over the trace stores; writes only under claude-auto/trace-triage/ (digests/,
+# triage-<date>.md, triaged/<date>/) plus the one CHANGELOG line. candidates/ is the to-do list:
+# after a report is written, each candidate this run handled is MOVED out of it into
+# triaged/<date>/ (2026-09-30, owner decision) so the next weekly run covers only new sessions. A claude
 # candidate whose --verify fails is excluded from the assembled prompt (fail-closed per file — see
 # lib/trace_analytics/digest.py's _verify docstring for the documented false-positive class before
 # assuming a real leak) and logged to stderr, not silently dropped; a dsh/opencode candidate whose
@@ -56,12 +59,14 @@ fi
 ENGINE="codex"
 LIMIT=0
 NO_CHANGELOG=0
+NO_ARCHIVE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --engine) ENGINE="$2"; shift 2 ;;
     --limit) LIMIT="$2"; shift 2 ;;
     --no-changelog) NO_CHANGELOG=1; shift ;;
-    -h|--help) sed -n '2,34p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-archive) NO_ARCHIVE=1; shift ;;
+    -h|--help) sed -n '2,35p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -77,7 +82,9 @@ DATE_TAG="$(date +%Y-%m-%d)"
 mkdir -p "$DIG_DIR" "$OUT_DIR"
 
 CLEANUP_PATHS=()
-cleanup() { local p; for p in "${CLEANUP_PATHS[@]:-}"; do [[ -n "$p" ]] && rm -rf "$p"; done; }
+# `[[ -z ]] ||`, not `[[ -n ]] &&`: with nothing to clean the && form returns 1, and under set -e
+# that turned the "no candidates, exit 0" path into exit 1 (seen 2026-09-30, first empty candidates/)
+cleanup() { local p; for p in "${CLEANUP_PATHS[@]:-}"; do [[ -z "$p" ]] || rm -rf "$p"; done; }
 trap cleanup EXIT
 
 # --- 1) digest every current candidate (claude / dsh / opencode) ---------------------------
@@ -91,18 +98,26 @@ REASONING_DIGESTS=()
 N=0
 GEN_REASONING=1
 [[ "$ENGINE_REQUESTED" == "claude" ]] && GEN_REASONING=0
-for f in "$CAND_DIR"/*.md; do
+# newest first: step 2 fills the prompt in this order up to the engine's input cap, so after a
+# missed week it is the oldest that wait (they stay in candidates/ for the next run)
+declare -A CAND_OF=()      # digest path -> the candidate file it was made from (step 5 archives it)
+SKIPPED_CANDS=()           # candidates that cannot be digested (step 5 archives them apart)
+CANDS=("$CAND_DIR"/*.md)
+[[ ${#CANDS[@]} -gt 0 ]] && mapfile -t CANDS < <(ls -t -- "${CANDS[@]}")
+for f in "${CANDS[@]}"; do
   id8="$(basename "$f" .md | sed -E 's/^[a-z0-9]+-//')"
   harness="$(grep -m1 '^harness:' "$f" 2>/dev/null | awk '{print $2}')"
   path="$(grep -m1 '^path:' "$f" | sed 's/^path: //')"
   if [[ -z "$path" ]]; then
     echo "skip $id8: no path field in candidate" >&2
+    SKIPPED_CANDS+=("$f")
     continue
   fi
   case "$harness" in
     claude)
       if [[ ! -f "$path" ]]; then
         echo "skip $id8: trace file missing ($path)" >&2
+        SKIPPED_CANDS+=("$f")
         continue
       fi
       out="$DIG_DIR/${id8}.md"
@@ -111,9 +126,11 @@ for f in "$CAND_DIR"/*.md; do
       else
         echo "digest $id8: $st" >&2
         echo "  -> --verify FAIL for $id8: EXCLUDING from the assembled prompt (fail-closed)." >&2
+        SKIPPED_CANDS+=("$f")
         continue
       fi
       DIGESTS+=("$out")
+      CAND_OF["$out"]="$f"
       ;;
     dsh|opencode)
       # dsh: `path` is a session.jsonl[.zstd] file. opencode: `path` is 'dbpath#session_id'. Both
@@ -124,9 +141,11 @@ for f in "$CAND_DIR"/*.md; do
         echo "digest $id8 ($harness): $st" >&2
       else
         echo "skip $id8 ($harness): digest failed: $st" >&2
+        SKIPPED_CANDS+=("$f")
         continue
       fi
       DIGESTS+=("$out")
+      CAND_OF["$out"]="$f"
       if [[ "$GEN_REASONING" -eq 1 ]]; then
         rout="$DIG_DIR/${id8}.reasoning.md"
         if rst="$("$PY" -m lib.trace_analytics.digest "$path" "$rout" --format "$harness" --include-reasoning 2>&1)"; then
@@ -139,6 +158,7 @@ for f in "$CAND_DIR"/*.md; do
       ;;
     *)
       echo "skip $id8 (harness=${harness:-unknown}): no digest reader for this harness yet" >&2
+      SKIPPED_CANDS+=("$f")
       continue
       ;;
   esac
@@ -151,11 +171,53 @@ if [[ ${#DIGESTS[@]} -eq 0 ]]; then
   exit 0
 fi
 
-# --- 2) assemble ONE prompt (digests only) --------------------------------------------------
+# --- 2) assemble ONE prompt (digests only), within the engine's input cap -------------------
+# codex exec rejects input over 1048576 chars (input_too_large — the 2026-09-28 failure, 67
+# candidates = 1294582 chars). Budgets are in bytes (>= chars, so conservative). The claude value
+# is an estimate for a 200k-token context, not measured.
+MAX_CHARS="${TRACE_TRIAGE_MAX_CHARS:-1000000}"
+CLAUDE_MAX_CHARS="${TRACE_TRIAGE_CLAUDE_MAX_CHARS:-400000}"
+BUDGET="$MAX_CHARS"
+[[ "$ENGINE" == "claude" ]] && BUDGET="$CLAUDE_MAX_CHARS"
+
 PROMPT_FILE="$(mktemp "${TMPDIR:-/tmp}/trace-triage-prompt.XXXXXX.md")"
 CLEANUP_PATHS+=("$PROMPT_FILE")
 
-{
+# fill_digests <outfile> <budget-bytes> <digest>...: append digests in the order given (newest
+# first) while the file stays within budget. Sets FILLED (paths appended) and LEFT_OUT (id8s).
+fill_digests() {
+  local out="$1" budget="$2" d size total
+  shift 2
+  FILLED=(); LEFT_OUT=()
+  total="$(stat -c %s "$out")"
+  for d in "$@"; do
+    size=$(( $(stat -c %s "$d") + 6 ))     # 6 = the '\n---\n\n' separator
+    if (( total + size > budget )); then
+      LEFT_OUT+=("$(basename "$d" .md)")
+      continue
+    fi
+    { printf '\n---\n\n'; cat "$d"; } >> "$out"
+    total=$((total + size))
+    FILLED+=("$d")
+  done
+}
+
+# assemble_prompt <budget-bytes>: header + the newest digests that fit -> $PROMPT_FILE.
+# Sets INCLUDED (digest paths in the prompt) and DROPPED (id8s left out, logged, never silent).
+assemble_prompt() {
+  prompt_header > "$PROMPT_FILE"
+  fill_digests "$PROMPT_FILE" "$1" "${DIGESTS[@]}"
+  INCLUDED=("${FILLED[@]}"); DROPPED=("${LEFT_OUT[@]}")
+  if [[ ${#DROPPED[@]} -gt 0 ]]; then
+    echo "prompt budget $1 bytes: ${#INCLUDED[@]} of ${#DIGESTS[@]} digests included (newest first); left out: ${DROPPED[*]}" >&2
+  fi
+  if [[ ${#INCLUDED[@]} -eq 0 ]]; then
+    echo "no digest fits the prompt budget ($1 bytes)" >&2
+    exit 1
+  fi
+}
+
+prompt_header() {
   cat <<'HEADER'
 You are triaging Claude Code agent-trace digests to find recurring failure modes and propose fixes.
 
@@ -205,11 +267,7 @@ on; recorded so a future threshold-tuning pass has a starting list.
 
 Digests follow, one per session, separated by `---`.
 HEADER
-  for d in "${DIGESTS[@]}"; do
-    printf '\n---\n\n'
-    cat "$d"
-  done
-} > "$PROMPT_FILE"
+}
 
 # --- 2b) assemble the REASONING supplement (local-model CoT — codex/local ONLY, see step 3) ------
 # A separate file, not appended to $PROMPT_FILE: step 3 decides at dispatch time whether the engine
@@ -220,8 +278,7 @@ REASONING_SUPPLEMENT_FILE=""
 if [[ ${#REASONING_DIGESTS[@]} -gt 0 ]]; then
   REASONING_SUPPLEMENT_FILE="$(mktemp "${TMPDIR:-/tmp}/trace-triage-reasoning.XXXXXX.md")"
   CLEANUP_PATHS+=("$REASONING_SUPPLEMENT_FILE")
-  {
-    cat <<'RHEADER'
+  cat > "$REASONING_SUPPLEMENT_FILE" <<'RHEADER'
 
 ## Reasoning quality (local-model CoT — codex/local analysis only)
 
@@ -237,12 +294,16 @@ inside a Claude/Fable session. For each session below that has a
 Add these as their OWN cluster(s) under the `## Clusters` section above (same format: sessions,
 evidence, root cause, fix) — do not create a separate output section for them.
 RHEADER
-    for d in "${REASONING_DIGESTS[@]}"; do
-      printf '\n---\n\n'
-      cat "$d"
-    done
-  } > "$REASONING_SUPPLEMENT_FILE"
+  # the supplement shares codex's input cap with the main prompt: at most a third of it
+  fill_digests "$REASONING_SUPPLEMENT_FILE" "$((BUDGET / 3))" "${REASONING_DIGESTS[@]}"
+  if [[ ${#LEFT_OUT[@]} -gt 0 ]]; then
+    echo "reasoning supplement budget $((BUDGET / 3)) bytes: left out: ${LEFT_OUT[*]}" >&2
+  fi
+  BUDGET=$((BUDGET - $(stat -c %s "$REASONING_SUPPLEMENT_FILE")))
 fi
+
+# --- 2c) fill the main prompt with what is left of the budget ---------------------------------
+assemble_prompt "$BUDGET"
 
 # --- 3) run the engine -----------------------------------------------------------------------
 if [[ "$ENGINE" == "none" ]]; then
@@ -273,6 +334,7 @@ if [[ "$ENGINE" == "codex" ]]; then
     cat "$WORKDIR/log.txt" >&2
     ENGINE="claude"
     REASONING_ASSESSED=0     # the claude fallback below NEVER sees $REASONING_SUPPLEMENT_FILE
+    assemble_prompt "$CLAUDE_MAX_CHARS"     # the prompt was sized for codex; refit it for claude
   fi
 fi
 
@@ -289,6 +351,7 @@ if [[ "$ENGINE" == "claude" && -z "$ENGINE_USED" ]]; then
   else
     echo "claude -p also failed:" >&2
     cat "$ERRF" >&2
+    head -c 2000 "$RAW" >&2     # claude -p reports some errors (e.g. prompt too long) on stdout
     exit 1
   fi
 fi
@@ -304,8 +367,12 @@ RUN_TS="$(date '+%Y-%m-%d %H:%M')"
 {
   echo "# Trace triage — $DATE_TAG (automated)"
   echo
-  echo "Engine: $ENGINE_USED · candidates digested: ${#DIGESTS[@]} · generated: $RUN_TS · repo: $REPO"
+  echo "Engine: $ENGINE_USED · candidates digested: ${#DIGESTS[@]} · in the prompt: ${#INCLUDED[@]} · generated: $RUN_TS · repo: $REPO"
   echo
+  if [[ ${#DROPPED[@]} -gt 0 ]]; then
+    echo "Left out to fit the engine's input cap (newest candidates go in first): ${DROPPED[*]}"
+    echo
+  fi
   if [[ "$ENGINE_REQUESTED" == "claude" ]]; then
     echo "Reasoning quality: SKIPPED — \`--engine claude\` was selected; local-model (dsh/opencode)"
     echo "CoT digests are never generated or sent when the engine is Claude (policy: DeepSeek-V4"
@@ -326,17 +393,35 @@ RUN_TS="$(date '+%Y-%m-%d %H:%M')"
   echo "Unattended run of \`skills/trace-triage/scripts/trace_triage.sh\`. Applies nothing itself —"
   echo "AUTO-APPLY-SAFE items below need \`scripts/apply_lessons.py\` run deliberately to land in"
   echo "\`wiki/lessons/\`; NEEDS-OWNER items need explicit review. Digests read (sanitized, no raw"
-  echo "trace opened by this script or by the engine): $(printf '%s ' "${DIGESTS[@]##*/}")"
+  echo "trace opened by this script or by the engine): $(printf '%s ' "${INCLUDED[@]##*/}")"
   echo
   echo "---"
   echo
   cat "$RAW"
 } > "$RESULT_FILE"
 
-echo "triage: $RESULT_FILE (engine=$ENGINE_USED, ${#DIGESTS[@]} digests)"
+echo "triage: $RESULT_FILE (engine=$ENGINE_USED, ${#INCLUDED[@]} of ${#DIGESTS[@]} digests)"
+
+# --- 5) archive what this run handled ---------------------------------------------------------
+# A candidate whose digest was in the prompt moves to triaged/<date>/; one that cannot be digested
+# (step 1's skips, already logged) moves to triaged/<date>/skipped/. Left in candidates/: what the
+# budget kept out of the prompt, and anything past --limit.
+if [[ "$NO_ARCHIVE" -eq 0 ]]; then
+  ARCHIVE_DIR="$OUT_DIR/triaged/$DATE_TAG"
+  mkdir -p "$ARCHIVE_DIR"
+  N_ARCHIVED=0
+  for d in "${INCLUDED[@]}"; do
+    if mv -f -- "${CAND_OF[$d]}" "$ARCHIVE_DIR/"; then N_ARCHIVED=$((N_ARCHIVED + 1)); fi
+  done
+  if [[ ${#SKIPPED_CANDS[@]} -gt 0 ]]; then
+    mkdir -p "$ARCHIVE_DIR/skipped"
+    mv -f -- "${SKIPPED_CANDS[@]}" "$ARCHIVE_DIR/skipped/" || echo "warn: could not archive every skipped candidate" >&2
+  fi
+  echo "archived: $N_ARCHIVED triaged, ${#SKIPPED_CANDS[@]} skipped -> $ARCHIVE_DIR"
+fi
 
 if [[ "$NO_CHANGELOG" -eq 0 ]]; then
-  "$PY" - "$CHANGELOG" "$DATE_TAG" "$RESULT_FILE" "$WIKI" "$ENGINE_USED" "${#DIGESTS[@]}" <<'PYEOF'
+  "$PY" - "$CHANGELOG" "$DATE_TAG" "$RESULT_FILE" "$WIKI" "$ENGINE_USED" "${#INCLUDED[@]}" <<'PYEOF'
 import datetime
 import re
 import sys

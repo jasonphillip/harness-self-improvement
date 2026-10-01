@@ -81,8 +81,13 @@ output to `codex exec` or read it locally — never paste it into a Claude/Fable
 
 ## Guardrails
 
-- Read-only over `claude-auto/trace-analytics/candidates/` and the trace stores; writes only under
-  `claude-auto/trace-triage/` (`digests/`, `triage-<date>.md`) and the one CHANGELOG line.
+- Read-only over the trace stores; writes only under `claude-auto/trace-triage/` (`digests/`,
+  `triage-<date>.md`, `triaged/<date>/`) and the one CHANGELOG line.
+- `candidates/` is the to-do list (2026-09-30). After a report is written, each candidate whose
+  digest was in the prompt is moved to `trace-triage/triaged/<date>/`, and each one that cannot be
+  digested to `triaged/<date>/skipped/`. A candidate the input budget kept out of the prompt
+  (1,000,000 bytes for codex, newest first) stays for the next run. `--no-archive` and
+  `--engine none` move nothing.
 - A candidate whose harness is `codex` (no digest reader for that format yet) is skipped (logged,
   not an error). claude/dsh/opencode candidates are all digested (see pipeline above).
 - A candidate whose `--verify` fails is **excluded** from the assembled prompt (fail-closed per

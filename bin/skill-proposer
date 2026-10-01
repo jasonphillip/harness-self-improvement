@@ -4,16 +4,41 @@ pages + the skill-impact ledger (never directly from raw traces). PROPOSE-ONLY: 
 proposals to skills repo proposals/; a human (or a reviewing session) applies + records
 the outcome in SKILL-IMPACT.md.
 
-Engine: local host1 endpoint (air-gapped). Run weekly or on demand.
+Engine: local host1 endpoints only (air-gapped), tried in order — the local vLLM on :8010
+when it is up, else Ollama. Run weekly or on demand.
 """
-import glob, json, os, time, urllib.request
+import glob, json, os, sys, time, urllib.request
 
 SKILLS = os.path.expanduser("~/projects/skills")
 PATTERNS = os.path.expanduser("~/trace-wiki/lessons/patterns")
 LEDGER = f"{SKILLS}/SKILL-IMPACT.md"
 PROPOSALS = f"{SKILLS}/proposals"
-ENDPOINT = "http://localhost:8010/v1"
-MODEL = "qwen3-30b-a3b"
+# :8010 (local-qwen30b) is stopped unless the owner runs the local batch program — with it as the
+# only engine the unit failed every week from 2026-09-13. Ollama is the always-on fallback.
+VLLM = ("http://localhost:8010/v1/chat/completions", "qwen3-30b-a3b")
+OLLAMA = ("http://localhost:11434/api/chat", "qwen3:14b")
+
+def ask(prompt):
+    """(model text, engine name) from the first engine that answers."""
+    msgs = [{"role": "user", "content": prompt}]
+    engines = [
+        (VLLM, {"temperature": 0.2, "max_tokens": 900,
+                "chat_template_kwargs": {"enable_thinking": False}},
+         lambda r: r["choices"][0]["message"]["content"]),
+        # native API, not /v1: num_ctx must be set or the ~7k-token prompt is truncated
+        (OLLAMA, {"stream": False, "think": False, "format": "json",
+                  "options": {"temperature": 0.2, "num_predict": 900, "num_ctx": 16384}},
+         lambda r: r["message"]["content"]),
+    ]
+    for (url, model), extra, pick in engines:
+        body = json.dumps({"model": model, "messages": msgs, **extra}).encode()
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return pick(json.load(r)), model
+        except OSError as exc:      # URLError/HTTPError: refused, timeout, model missing
+            print(f"engine {model} @ {url}: {exc}", file=sys.stderr)
+    sys.exit("no local engine answered")
 
 def read_all(pattern, cap):
     txt = ""
@@ -40,18 +65,13 @@ def main():
         "\"change\": \"2-4 sentence concrete edit\", \"source_pattern\": \"filename\", "
         "\"rationale\": \"1-2 sentences\"}]}\n\n"
         f"SKILL INDEX:\n{skill_index}\n\nLEDGER:\n{ledger}\n\nPATTERN PAGES:\n{patterns}")
-    body = json.dumps({"model": MODEL, "temperature": 0.2, "max_tokens": 900,
-                       "chat_template_kwargs": {"enable_thinking": False},
-                       "messages": [{"role": "user", "content": prompt}]}).encode()
-    req = urllib.request.Request(ENDPOINT + "/chat/completions", data=body,
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        txt = json.load(r)["choices"][0]["message"]["content"]
+    txt, engine = ask(prompt)
     s, e = txt.find("{"), txt.rfind("}")
     obj = json.loads(txt[s:e+1])
     out = f"{PROPOSALS}/{time.strftime('%F')}-proposals.md"
     with open(out, "w") as f:
         f.write(f"# Skill proposals {time.strftime('%F')} (PROPOSE-ONLY — apply by hand, record outcome in SKILL-IMPACT.md)\n\n")
+        f.write(f"Engine: {engine}\n\n")
         for p in obj.get("proposals", []):
             f.write(f"## {p.get('skill')}\n- change: {p.get('change')}\n"
                     f"- source: {p.get('source_pattern')}\n- rationale: {p.get('rationale')}\n\n")
