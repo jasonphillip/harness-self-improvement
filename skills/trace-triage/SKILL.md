@@ -1,6 +1,6 @@
 ---
 name: trace-triage
-description: Weekly automated triage of trace-analytics candidate eval cases (flagged Claude Code sessions): digests each through lib/trace_analytics/digest.py (reasoning blocks and non-error tool output dropped), builds one sanitized prompt, and hands it to a headless engine (codex exec default, claude -p --model sonnet fallback) to cluster failure modes and propose fixes. Writes claude-auto/trace-triage/triage-<date>.md + a CHANGELOG line; applies nothing. Use when the user asks what's going wrong in agent traces, to triage flagged sessions, find recurring failure modes, or rerun the weekly report. HYGIENE: never read a raw thinking-bearing JSONL trace in a Fable/Claude session (trips the [reasoning_extraction] safeguard; see lessons/fable-reasoning-extraction-safeguard-2026-08-22.md); always go through digest.py; route trace-triage subagent work to Sonnet or Codex. Not for one-off 'why did session X do Y' questions (read its digest or /search-corpus claude-history) or the efficiency-metrics report (trace-analytics skill).
+description: Triage flagged agent sessions through sanitized digests, cluster recurring failures, and automatically apply lessons by confidence and recurrence. Writes a report, generated rules, a lesson ledger, decision queue entries, and CHANGELOG summaries. Uses codex exec by default with claude -p --model sonnet as fallback. Use when the user asks to triage flagged sessions, find recurring failure modes, or rerun the weekly report. Never read raw thinking-bearing traces in a Fable/Claude session; use digest.py. Not for one-off session questions (read the digest) or efficiency metrics (use trace-analytics).
 ---
 
 # trace-triage
@@ -13,7 +13,14 @@ skill sits on top of); ops doc for the underlying weekly report: `docs/trace-ana
 
 ## Full description (moved from frontmatter 2026-09-04 — Agent Skills spec caps description at 1024 chars)
 
-Weekly automated triage of the trace-analytics candidate eval cases (flagged Claude Code sessions) — digests each candidate through lib/trace_analytics/digest.py (thinking/reasoning blocks dropped by type check before any field is read, non-error tool output dropped), assembles one sanitized prompt, and hands it to a headless engine (codex exec by default, claude -p --model sonnet fallback) to cluster recurring failure modes and propose fixes. Writes claude-auto/trace-triage/triage-<date>.md + a CHANGELOG line; applies nothing itself. Use when the user asks "what's going wrong in my agent traces", "triage the flagged sessions", "find recurring failure modes", or wants the weekly trace-triage report regenerated or run manually. IMPORTANT — hygiene: this pipeline exists specifically because loading a raw thinking-bearing JSONL trace (or CoT-adjacent web research) into a Fable context trips the `[reasoning_extraction]` safeguard (see lessons/fable-reasoning-extraction-safeguard-2026-08-22.md); never read a raw trace file directly in a Fable/Claude session — always go through digest.py first, and route any trace-triage subagent work to Sonnet or Codex, never default/high-reasoning Claude. Do NOT use this for a one-off "why did this specific session do X" question (read its digest directly, or use /search-corpus claude-history) or for the weekly efficiency-metrics report itself (that's the trace-analytics skill, which trace-triage consumes).
+Digest each candidate through `lib/trace_analytics/digest.py`, then cluster failures with the headless engine.
+The digest drops thinking blocks before reading their fields and drops non-error tool output.
+The default engine is `codex exec`; `claude -p --model sonnet` is the fallback.
+The run writes the report, archives handled candidates, then applies lessons and queues decisions.
+Never read raw traces in a Fable/Claude session; always use the digest.
+See `lessons/fable-reasoning-extraction-safeguard-2026-08-22.md` for the hygiene policy.
+Route trace-triage subagent work to Sonnet or Codex.
+For one session, read its digest. For efficiency metrics, use trace-analytics.
 
 ## Pipeline
 
@@ -29,6 +36,10 @@ claude-auto/trace-analytics/candidates/{claude,dsh,opencode}-*.md   (trace-analy
   -> codex exec --sandbox read-only  (default, sees both)  |  claude -p --model sonnet  (fallback,
      BASE prompt only)  |  none (print both, no engine call)
   -> claude-auto/trace-triage/triage-<date>.md + one CHANGELOG line
+  -> apply_lessons.py (unless --no-apply)
+     -> lessons/<slug>.md + lessons/rules/ledger.json
+     -> lessons/rules/universal.md + lessons/rules/paths-<slug>.md
+     -> DECISIONS.md ## Pending + applied: summary in CHANGELOG
 ```
 
 **Local-model CoT (dsh/opencode, 2026-08-22):** the reasoning in dsh/OpenCode traces is the owner's own
@@ -38,11 +49,32 @@ claude` was requested, and (b) never piped into `claude -p` even on the codex-ex
 fallback (the triage report says so explicitly when that happens). See `lib/trace_analytics/digest.py`'s
 module docstring and `docs/trace-analytics.md`, "Local-model CoT analytics — policy + mechanics".
 
-Nothing is applied automatically. The report's `## AUTO-APPLY-SAFE` section names low-stakes,
-lesson-shaped fixes; promoting one into a real `wiki/lessons/<slug>.md` file is a **separate,
-deliberate step** — run `scripts/apply_lessons.py` by hand (or from an interactive session) after
-reading the report. The `## NEEDS-OWNER` section is a plain proposal list for anything touching
-CLAUDE.md or an autonomous-mode default; nothing acts on it automatically either.
+Lessons apply automatically after the report and CHANGELOG entry. An apply failure prints an error but preserves triage success.
+The prompt includes existing lesson slugs and titles, bounded to 4,000 characters. Repeated lessons must reuse their slug.
+The report allows up to five `## AUTO-APPLY-SAFE` items. Put metadata directly below each heading:
+
+```text
+### Check before retrying (slug: check-before-retrying)
+meta: confidence=high; sessions=3; scope=universal; paths=-; rule=Check the error before retrying a failed command.
+```
+
+High confidence requires the same behavioral failure in at least three distinct batch sessions, with a habit as the fix.
+Medium requires two sessions; low means one session or a guess. Rules are imperative sentences of at most 30 words, without markdown.
+Use `universal` for any project, `paths` with comma-separated file globs, or `reference` for background.
+
+`apply_lessons.py` skips low confidence and never overwrites an existing lesson page.
+Reports without metadata become medium-confidence reference pages. Each report filename counts once per slug in the ledger.
+The ledger retains the highest confidence. A nonempty rule promotes at high confidence or after two reports at medium confidence.
+Reference entries never promote. Rule text becomes one line, loses leading markdown markers and backticks, and stops at 240 characters.
+Rules rebuild from the ledger; `paths` rules carry YAML frontmatter. The universal cap defaults to 12.
+Eviction removes the lowest `seen`, then oldest `last_seen`; exact ties use slug order.
+Evicted rows persist and need a new report before promotion. Dates record the application day.
+Only changed content is written. `--dry-run` predicts changes without writing.
+
+`## NEEDS-OWNER` contains only spend, publish, physical or hardware risk, permission or autonomy-mode changes.
+Its bullets append to `DECISIONS.md` under `## Pending`; duplicate text is skipped and daily numbering continues.
+Habit and style reminders belong in `AUTO-APPLY-SAFE` with `scope=universal`.
+The orchestrator owns the `~/.claude/rules/lessons` symlink; this pipeline never creates or changes it.
 
 ## Run
 
@@ -51,13 +83,19 @@ trace-triage                          # codex exec, every current candidate (cla
 trace-triage --engine claude          # force claude -p --model sonnet; no reasoning content ever generated
 trace-triage --engine none            # print the assembled prompt, call no engine, exit 0 (inspect before spending)
 trace-triage --limit 3                # only the first N candidates — smoke test / cost control
-trace-triage --no-changelog           # skip the CHANGELOG line (dry runs)
+trace-triage --no-changelog           # skip CHANGELOG writes; lessons still apply
+trace-triage --no-archive             # leave candidates in place
+trace-triage --no-apply               # skip lesson, rule and decision writes
 
-# after reading claude-auto/trace-triage/triage-<date>.md:
-python3 skills/trace-triage/scripts/apply_lessons.py                 # most recent triage report
-python3 skills/trace-triage/scripts/apply_lessons.py --dry-run       # preview without writing
-python3 skills/trace-triage/scripts/apply_lessons.py path/to/triage-2026-08-22.md
+# Replay or preview a report; TRIAGE_FILE defaults to the latest report by modification time:
+python3 ${CLAUDE_SKILL_DIR}/scripts/apply_lessons.py --dry-run
+python3 ${CLAUDE_SKILL_DIR}/scripts/apply_lessons.py /path/to/triage-2026-10-01.md --wiki /path/to/wiki
+python3 ${CLAUDE_SKILL_DIR}/scripts/apply_lessons.py --rules-dir /path/to/rules --decisions /path/to/DECISIONS.md --max-universal 12
 ```
+
+`--wiki` defaults to `~/trace-wiki`. Rules and decisions default beneath that wiki.
+Set `TRACE_TRIAGE_WIKI` to redirect all shell outputs when testing.
+The final `applied:` line reports lesson writes, newly seen slug/report pairs, total promoted rows, evictions, low skips, and queued decisions.
 
 `bin/trace-triage` is the shim (`~/bin/trace-triage` symlink; same pattern as `bin/trace-analytics`
 and `bin/corpus`) — resolves the skills repo from its own real path and runs
@@ -81,8 +119,9 @@ output to `codex exec` or read it locally — never paste it into a Claude/Fable
 
 ## Guardrails
 
-- Read-only over the trace stores; writes only under `claude-auto/trace-triage/` (`digests/`,
-  `triage-<date>.md`, `triaged/<date>/`) and the one CHANGELOG line.
+- Read-only over the trace stores; writes under `claude-auto/trace-triage/` (`digests/`,
+  `triage-<date>.md`, `triaged/<date>/`), `lessons/`, `CHANGELOG.md`, and `DECISIONS.md`.
+  Explicit apply options can redirect rules and decisions. No code writes to `~/.claude`.
 - `candidates/` is the to-do list (2026-09-30). After a report is written, each candidate whose
   digest was in the prompt is moved to `trace-triage/triaged/<date>/`, and each one that cannot be
   digested to `triaged/<date>/skipped/`. A candidate the input budget kept out of the prompt

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-# Decision-queue policy (owner decision 2026-09-04): NEEDS-OWNER is ONLY for global-CLAUDE.md edits, spend, publish,
-# or risk items — and each must be queued as ONE line in ~/trace-wiki/DECISIONS.md ## Pending
-# (id: YYYY-MM-DD-n). Everything else (lessons, AUTOMATE entries, threshold tuning, project-level fixes)
-# is applied automatically and mentioned in ONE summary line. Total triage output: ONE page max.
+# Decision-queue policy (owner decision 2026-10-01): NEEDS-OWNER is ONLY for spend, publish, physical or
+# hardware risk, permission or autonomy-mode changes. apply_lessons.py queues these under
+# DECISIONS.md ## Pending (id: YYYY-MM-DD-n). Habit/style lessons apply automatically by confidence
+# and recurrence, with one summary line. Total triage output: ONE page max.
 
 # trace_triage.sh — weekly automated trace triage.
 #
@@ -12,9 +12,9 @@
 # restated inside for the receiving engine, defense-in-depth even though the digests are already
 # sanitized) -> engine (codex exec by default, claude -p --model sonnet as fallback, --engine none
 # prints the assembled prompt(s) and exits without calling anything) -> claude-auto/trace-triage/
-# triage-<date>.md + one CHANGELOG line. Applies nothing itself — promoting an AUTO-APPLY-SAFE block
-# into a real wiki lesson is a separate, deliberate step: scripts/apply_lessons.py (not invoked by
-# this script or the timer).
+# triage-<date>.md + one CHANGELOG line -> apply_lessons.py (unless --no-apply), which writes lesson
+# pages, rebuilds rules from its ledger, and queues decisions. Its applied: summary goes into a
+# second CHANGELOG bullet; an apply failure is logged without failing the triage run.
 #
 # LOCAL-MODEL CoT (dsh/opencode, 2026-08-22): dsh and opencode candidates ALSO get a reasoning-
 # inclusive digest (--include-reasoning) assembled into a SEPARATE "Reasoning quality" prompt
@@ -30,11 +30,13 @@
 #   trace-triage --engine claude        # force claude -p --model sonnet; NO reasoning content ever generated
 #   trace-triage --engine none          # print the assembled prompt(s), call no engine, exit 0
 #   trace-triage --limit 3              # only the first N candidates (smoke test)
-#   trace-triage --no-changelog         # skip the CHANGELOG line (dry runs)
+#   trace-triage --no-changelog         # skip CHANGELOG writes; lessons still apply
 #   trace-triage --no-archive           # leave candidates/ as it is (dry runs)
+#   trace-triage --no-apply             # report only; skip lessons, rules and decisions
 #
 # Read-only over the trace stores; writes only under claude-auto/trace-triage/ (digests/,
-# triage-<date>.md, triaged/<date>/) plus the one CHANGELOG line. candidates/ is the to-do list:
+# triage-<date>.md, triaged/<date>/), CHANGELOG, lessons/ and DECISIONS.md. Never touches ~/.claude.
+# candidates/ is the to-do list:
 # after a report is written, each candidate this run handled is MOVED out of it into
 # triaged/<date>/ (2026-09-30, owner decision) so the next weekly run covers only new sessions. A claude
 # candidate whose --verify fails is excluded from the assembled prompt (fail-closed per file — see
@@ -60,13 +62,15 @@ ENGINE="codex"
 LIMIT=0
 NO_CHANGELOG=0
 NO_ARCHIVE=0
+NO_APPLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --engine) ENGINE="$2"; shift 2 ;;
     --limit) LIMIT="$2"; shift 2 ;;
     --no-changelog) NO_CHANGELOG=1; shift ;;
     --no-archive) NO_ARCHIVE=1; shift ;;
-    -h|--help) sed -n '2,35p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-apply) NO_APPLY=1; shift ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/{ /^set -euo pipefail/d; p; }' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -249,24 +253,60 @@ Root cause: ...
 Fix: ...
 
 ## AUTO-APPLY-SAFE
-Fixes that are low-stakes and wiki-lesson-shaped — safe for a future session to copy in verbatim
-without a human okay first (a style/habit reminder, not a policy or autonomous-mode change). One
-block per item, each headed `### <Title> (slug: <kebab-case-slug>)`, body = a short "Why" +
-"How to apply" a wiki lesson page would carry. Keep it to the 1-3 most load-bearing items — do not
-pad this section for the sake of filling it.
+Up to 5 low-stakes habit/style lessons; do not pad. Each block starts with:
+### <Title> (slug: <kebab-case-slug>)
+meta: confidence=<high|medium|low>; sessions=<N>; scope=<universal|paths|reference>; paths=<glob[,glob]|->; rule=<one sentence>
+Put that metadata line directly under the heading, then a short "Why" and "How to apply".
+high = the same failure in 3 or more distinct sessions in THIS batch, caused by agent behavior,
+with a habit as the fix. medium = 2 sessions. low = 1 session or a guess. sessions is that count.
+universal = applies in any project; paths = applies only when matching files are read (supply
+globs); reference = useful background, not a rule. Use paths=- when no globs apply.
+rule = one imperative sentence, 30 words or fewer, no markdown.
+REUSE an existing slug from the list below when a cluster repeats that lesson. Reuse signals
+recurrence; never invent a new slug for the same lesson.
 
 ## NEEDS-OWNER
-Fixes that would touch CLAUDE.md, change an autonomous-mode default, or otherwise need a human
-okay before landing. Plain bullets are fine here — this section is a proposal list, not something
-downstream tooling parses into files.
+Only spend, publish, physical or hardware risk, permission or autonomy-mode changes. Use plain
+bullets; each is queued automatically in DECISIONS.md under ## Pending for human review.
+A habit or style reminder is NEVER a NEEDS-OWNER item: use AUTO-APPLY-SAFE with scope=universal.
+The owner wants this list short or empty (2026-10-01). So: a bullet is a STANDING policy choice that
+only he can make, phrased as one yes/no question. Never a follow-up on one session's state
+("check whether X is still enabled" is not a decision). Never a topic already in the decision list
+below, whatever its status. At most 2 bullets. Write `- none` when nothing qualifies.
 
 ## NOISE
 Anything you noticed that's really about trace-analytics' own flag thresholds (LOOP/ERROR_HEAVY/
 LONG_TURN/CONTEXT_HEAVY/MANY_STEPS/REASONING_HEAVY) rather than an agent behavior fix. Not acted
 on; recorded so a future threshold-tuning pass has a starting list.
 
-Digests follow, one per session, separated by `---`.
+Existing lesson slugs and titles (newest first, at most 8,000 characters), then the decision list:
 HEADER
+  "$PY" - "$WIKI/lessons" "$WIKI/DECISIONS.md" <<'PYEOF'
+import sys
+from pathlib import Path
+
+lines = []
+used = 0
+# newest first: when the cap binds it is the oldest lessons that drop out of the reuse list
+for path in sorted(Path(sys.argv[1]).glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+    with path.open(encoding="utf-8") as f:
+        title = next((line[2:].strip() for line in f if line.startswith("# ")), path.stem)
+    line = f"- {path.stem}: {title}\n"
+    if used + len(line) > 8000:
+        break
+    lines.append(line)
+    used += len(line)
+print("".join(lines) or "(none)\n", end="")
+# decisions already asked (any status), so the engine does not ask again; bounded read
+print("\nDecision list (already asked; do not repeat):")
+try:
+    with open(sys.argv[2], encoding="utf-8") as f:
+        asked = [l.rstrip()[:300] for l in f.read(40000).splitlines() if l.startswith("- ")]
+except OSError:
+    asked = []
+print("\n".join(asked[-40:]) or "(none)")
+PYEOF
+  printf '\nDigests follow, one per session, separated by `---`.\n'
 }
 
 # --- 2b) assemble the REASONING supplement (local-model CoT — codex/local ONLY, see step 3) ------
@@ -390,9 +430,13 @@ RUN_TS="$(date '+%Y-%m-%d %H:%M')"
     echo "Reasoning quality: n/a — no dsh/opencode candidates this run."
   fi
   echo
-  echo "Unattended run of \`skills/trace-triage/scripts/trace_triage.sh\`. Applies nothing itself —"
-  echo "AUTO-APPLY-SAFE items below need \`scripts/apply_lessons.py\` run deliberately to land in"
-  echo "\`wiki/lessons/\`; NEEDS-OWNER items need explicit review. Digests read (sanitized, no raw"
+  echo "Unattended run of \`skills/trace-triage/scripts/trace_triage.sh\`."
+  if [[ "$NO_APPLY" -eq 1 ]]; then
+    echo "Auto-apply disabled (\`--no-apply\`); lessons, rules and decisions are unchanged."
+  else
+    echo "\`apply_lessons.py\` runs after this report: confidence/recurrence governs rules; NEEDS-OWNER queues decisions."
+  fi
+  echo "Digests read (sanitized, no raw"
   echo "trace opened by this script or by the engine): $(printf '%s ' "${INCLUDED[@]##*/}")"
   echo
   echo "---"
@@ -420,16 +464,18 @@ if [[ "$NO_ARCHIVE" -eq 0 ]]; then
   echo "archived: $N_ARCHIVED triaged, ${#SKIPPED_CANDS[@]} skipped -> $ARCHIVE_DIR"
 fi
 
+write_changelog() {
 if [[ "$NO_CHANGELOG" -eq 0 ]]; then
-  "$PY" - "$CHANGELOG" "$DATE_TAG" "$RESULT_FILE" "$WIKI" "$ENGINE_USED" "${#INCLUDED[@]}" <<'PYEOF'
+  "$PY" - "$CHANGELOG" "$DATE_TAG" "$RESULT_FILE" "$WIKI" "$ENGINE_USED" "${#INCLUDED[@]}" "${1:-}" <<'PYEOF'
 import datetime
 import re
 import sys
 
 path, date_tag, result_file, wiki, engine, n = sys.argv[1:7]
+summary = sys.argv[7] or f"trace-triage weekly automated run: {n} digests, engine={engine}"
 hhmm = datetime.datetime.now().strftime("%H:%M")
 rel = result_file[len(wiki) + 1:] if result_file.startswith(wiki) else result_file
-line = f"- {date_tag} {hhmm} | research | {rel} | trace-triage weekly automated run: {n} digests, engine={engine}\n"
+line = f"- {date_tag} {hhmm} | research | {rel} | {summary}\n"
 
 text = open(path, encoding="utf-8").read()
 header = f"## {date_tag}"
@@ -448,4 +494,19 @@ else:
 open(path, "w", encoding="utf-8").write(text)
 print(f"CHANGELOG: inserted under {header}")
 PYEOF
+fi
+}
+write_changelog
+
+# --- 6) apply lessons; a failed apply must not turn a completed triage into a failed run -------
+if [[ "$NO_APPLY" -eq 0 ]]; then
+  if APPLY_OUTPUT="$("$PY" "$REPO/skills/trace-triage/scripts/apply_lessons.py" "$RESULT_FILE" --wiki "$WIKI" 2>&1)"; then
+    printf '%s\n' "$APPLY_OUTPUT"
+    APPLY_SUMMARY="$(printf '%s\n' "$APPLY_OUTPUT" | sed -n '/^applied: /p')"
+    if [[ -n "$APPLY_SUMMARY" ]]; then
+      write_changelog "$APPLY_SUMMARY" || echo "warn: could not log apply summary" >&2
+    fi
+  else
+    printf 'apply_lessons.py failed (triage report retained):\n%s\n' "$APPLY_OUTPUT" >&2
+  fi
 fi

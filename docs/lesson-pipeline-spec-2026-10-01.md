@@ -80,3 +80,16 @@ Update the header comments, `--help` text and `skills/trace-triage/SKILL.md` to 
 universal promoted on first sight; medium promoted only on the second report; the same report applied twice changes
 nothing; cap eviction order; paths rule frontmatter; old-format block (no meta) writes the lesson file and
 promotes nothing; `--dry-run` writes nothing; DECISIONS append is idempotent and numbers continue; sanitizer.
+
+## Amendments after the first end-to-end run (2026-10-01, same day)
+
+An isolated run (`TRACE_TRIAGE_WIKI=<temp>`, engine codex, 3 digests) passed: the engine wrote `meta:` lines,
+reused three existing slugs, and `apply_lessons.py` wrote 2 lessons and queued 2 decisions. It showed four things
+that were then changed:
+
+- Slug list: newest first, cap 8,000 characters (was alphabetical, 4,000; the list was already near the cap).
+- Rule wording is stable: a repeat with the same scope keeps the recorded rule text; only `seen` and `last_seen`
+  move. An explicit change of scope still replaces the rule. A repeat with no `meta:` line never blanks a rule.
+- NEEDS-OWNER: a standing yes/no policy choice only, never a follow-up on one session, at most 2 bullets,
+  `- none` when empty. The prompt now carries the existing decision list so the engine does not ask twice.
+- `- none` is not queued as a decision.

@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""apply_lessons.py — idempotently (by slug) copy AUTO-APPLY-SAFE lesson blocks from a
-trace-triage report into wiki/lessons/<slug>.md.
+"""apply_lessons.py — apply trace-triage lessons, rebuild rules, and queue human decisions.
 
-Standalone, deliberate step — NOT invoked by trace_triage.sh or the weekly timer. The weekly run
-only writes the triage report + a CHANGELOG line ("applies nothing itself" per that script's own
-docstring); promoting an AUTO-APPLY-SAFE block into a real lesson file is a separate, explicit
-action a human or a reviewing session takes after reading the report.
+Invoked automatically by trace_triage.sh unless --no-apply is given. Existing lesson pages are
+never overwritten; the ledger counts each report name once per slug. Generated rules reflect
+confidence, recurrence and the universal cap. This script never touches ~/.claude.
 
-Idempotent by slug: a lesson file that already exists at wiki/lessons/<slug>.md is left untouched
-(never overwritten) — re-running against the same or a later triage report is always safe.
-
-CLI:  python3 apply_lessons.py [TRIAGE_FILE] [--wiki DIR] [--dry-run]
+CLI:  python3 apply_lessons.py [TRIAGE_FILE] [--wiki DIR] [--rules-dir DIR]
+                              [--decisions FILE] [--max-universal N] [--dry-run]
       TRIAGE_FILE defaults to the most recently modified claude-auto/trace-triage/triage-*.md.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
+import tempfile
+from datetime import date
 from pathlib import Path
 
 _SECTION_RX = re.compile(r"^##\s+AUTO-APPLY-SAFE\s*$", re.M | re.I)
@@ -25,6 +24,7 @@ _NEXT_H2_RX = re.compile(r"^##\s+\S", re.M)
 _ITEM_RX = re.compile(r"^###\s+(.+?)\s*$", re.M)
 _SLUG_IN_TITLE_RX = re.compile(r"\(\s*slug:\s*([a-z0-9][a-z0-9-]*)\s*\)", re.I)
 _SLUGIFY_RX = re.compile(r"[^a-z0-9]+")
+_CONFIDENCE = {"low": 0, "medium": 1, "high": 2}
 
 
 def slugify(title: str) -> str:
@@ -66,14 +66,122 @@ def extract_auto_apply_items(text: str) -> list[tuple[str, str, str]]:
     return items
 
 
+def sanitize_rule(rule: str) -> str:
+    rule = " ".join(rule.replace("`", "").split()).lstrip("#-* ")
+    return rule[:240].rstrip()
+
+
+def parse_meta(body: str) -> dict:
+    """Parse the contract line; old reports stay reference-only."""
+    meta = {"confidence": "medium", "sessions": 0, "scope": "reference", "paths": [], "rule": "",
+            "present": False}
+    match = re.search(r"^meta:\s*([^\n]*)", body, re.M)
+    if not match:
+        return meta
+    meta["present"] = True
+    fields = dict(part.strip().split("=", 1) for part in match.group(1).split(";", 4) if "=" in part)
+    confidence = fields.get("confidence", "").strip()
+    scope = fields.get("scope", "").strip()
+    meta["confidence"] = confidence if confidence in _CONFIDENCE else "low"
+    meta["scope"] = scope if scope in {"universal", "paths", "reference"} else "reference"
+    try:
+        meta["sessions"] = max(0, int(fields.get("sessions", "0")))
+    except ValueError:
+        pass
+    meta["paths"] = [p.strip() for p in fields.get("paths", "").split(",") if p.strip() not in {"", "-"}]
+    meta["rule"] = sanitize_rule(fields.get("rule", ""))
+    if meta["scope"] == "paths" and not meta["paths"]:
+        meta["scope"] = "reference"
+    return meta
+
+
+def extract_decisions(text: str) -> list[str]:
+    match = re.search(r"^##\s+NEEDS-OWNER\s*$", text, re.M | re.I)
+    if not match:
+        return []
+    end = _NEXT_H2_RX.search(text, match.end())
+    section = text[match.end():end.start() if end else len(text)]
+    bullets = [" ".join(m.group(1).split()) for m in re.finditer(
+        r"^[-*]\s+(\S[^\n]*(?:\n[ \t]+\S[^\n]*)*)", section, re.M)]
+    # the prompt asks for a literal "- none" when nothing qualifies; that is not a decision
+    return [b for b in bullets if b.strip("`().* ").lower() not in {"none", "n/a", "nothing"}]
+
+
+def queue_decisions(text: str, bullets: list[str], today: str, source: str) -> tuple[str, int]:
+    n = max((int(m) for m in re.findall(rf"\b{re.escape(today)}-(\d+):", text)), default=0)
+    queued = 0
+    for bullet in bullets:
+        if bullet in text:
+            continue
+        n += 1
+        line = f"- [ ] {today}-{n}: {bullet} ({source})\n"
+        pending = re.search(r"^## Pending[ \t]*$", text, re.M)
+        if pending:
+            end = _NEXT_H2_RX.search(text, pending.end())
+            idx = end.start() if end else len(text)
+            text = text[:idx].rstrip("\n") + "\n" + line + "\n" + text[idx:]
+        else:
+            text = text.rstrip("\n") + "\n\n## Pending\n" + line
+        queued += 1
+    return text, queued
+
+
+def write_changed(path: Path, content: str, dry_run: bool, atomic: bool = False) -> None:
+    if path.exists() and path.read_text(encoding="utf-8") == content:
+        return
+    if dry_run:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not atomic:
+        path.write_text(content, encoding="utf-8")
+        return
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".ledger-", delete=False) as f:
+            temp = Path(f.name)
+            f.write(content)
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def rebuild_rules(ledger: dict, rules_dir: Path, dry_run: bool) -> None:
+    universal = "<!-- Generated by apply_lessons.py; do not edit.\nRebuilt from ledger.json. -->\n"
+    generated = {}
+    for slug, row in sorted(ledger.items()):
+        if not row["promoted"]:
+            continue
+        bullet = f"- {sanitize_rule(row['rule'])} ({slug}; seen {row['seen']}; last {row['last_seen']})\n"
+        if row["scope"] == "universal":
+            universal += bullet
+        elif row["scope"] == "paths":
+            paths = "".join(f"  - {json.dumps(p, ensure_ascii=False)}\n" for p in row["paths"])
+            generated[f"paths-{slug}.md"] = f"---\npaths:\n{paths}---\n\n{bullet}"
+    generated["universal.md"] = universal
+    for name, content in generated.items():
+        write_changed(rules_dir / name, content, dry_run)
+    for path in rules_dir.glob("paths-*.md"):
+        if path.name not in generated and not dry_run:
+            path.unlink()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("triage_file", nargs="?", help="triage-<date>.md; default: most recent")
     ap.add_argument("--wiki", default=str(Path.home() / "trace-wiki"))
+    ap.add_argument("--rules-dir", help="default: <wiki>/lessons/rules")
+    ap.add_argument("--decisions", help="default: <wiki>/DECISIONS.md")
+    ap.add_argument("--max-universal", type=int, default=12)
     ap.add_argument("--dry-run", action="store_true", help="report what would be written, write nothing")
     a = ap.parse_args(argv)
+    if a.max_universal < 0:
+        ap.error("--max-universal must be nonnegative")
 
     wiki = Path(a.wiki).expanduser()
+    rules_dir = Path(a.rules_dir).expanduser() if a.rules_dir else wiki / "lessons/rules"
+    decisions_path = Path(a.decisions).expanduser() if a.decisions else wiki / "DECISIONS.md"
     triage_path = Path(a.triage_file).expanduser() if a.triage_file else find_latest_triage(wiki)
     if not triage_path or not triage_path.is_file():
         print(f"no triage file found (looked in {wiki / 'claude-auto/trace-triage'})", file=sys.stderr)
@@ -81,17 +189,38 @@ def main(argv=None) -> int:
 
     text = triage_path.read_text(encoding="utf-8")
     items = extract_auto_apply_items(text)
-    if not items:
-        print(f"{triage_path.name}: no ## AUTO-APPLY-SAFE items found (nothing to do)")
-        return 0
-
     lessons_dir = wiki / "lessons"
-    written = skipped = 0
+    ledger_path = rules_dir / "ledger.json"
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {}
+    today = date.today().isoformat()
+    written = skipped_low = evicted = 0
+    grew = set()
+    written_slugs = set()
     for title, slug, body in items:
+        meta = parse_meta(body)
+        if meta["confidence"] == "low":
+            skipped_low += 1
+            continue
+        if slug not in ledger:
+            ledger[slug] = {"title": title, "rule": "", "scope": "reference", "paths": [],
+                            "confidence": "medium", "seen": 0, "first_seen": today,
+                            "last_seen": today, "sources": [], "promoted": False, "evicted": None}
+        row = ledger[slug]
+        if triage_path.name not in row["sources"]:
+            row.update(title=title, seen=row["seen"] + 1, last_seen=today)
+            # A repeat with no meta line (old-format block, or the engine dropped it) counts as
+            # recurrence but must not blank a rule that is already in force. An explicit meta line
+            # always wins, including a demotion to scope=reference.
+            if meta["present"]:
+                # Same scope and a rule already recorded: keep the wording. A weekly rewording of
+                # an always-loaded rule is churn (ACE: patch, do not rewrite); only seen/last move.
+                if not (row["rule"] and meta["scope"] == row["scope"]):
+                    row.update(rule=meta["rule"], scope=meta["scope"], paths=meta["paths"])
+            row["sources"].append(triage_path.name)
+            grew.add(slug)
+        row["confidence"] = max(row["confidence"], meta["confidence"], key=_CONFIDENCE.get)
         dest = lessons_dir / f"{slug}.md"
-        if dest.exists():
-            print(f"skip (slug already exists): {dest.name}")
-            skipped += 1
+        if dest.exists() or slug in written_slugs:
             continue
         content = (
             f"# {title}\n\n"
@@ -102,13 +231,35 @@ def main(argv=None) -> int:
         if a.dry_run:
             print(f"would write: {dest.name} ({len(content)} chars)")
         else:
-            lessons_dir.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content, encoding="utf-8")
+            write_changed(dest, content, False)
             print(f"wrote: {dest.name}")
         written += 1
+        written_slugs.add(slug)
 
-    verb = "would write" if a.dry_run else "written"
-    print(f"done: {written} {verb}, {skipped} already present (untouched)")
+    for slug, row in ledger.items():
+        row["rule"] = sanitize_rule(row["rule"])
+        eligible = (row["scope"] != "reference" and bool(row["rule"]) and
+                    (row["confidence"] == "high" or
+                     (row["seen"] >= 2 and _CONFIDENCE[row["confidence"]] >= _CONFIDENCE["medium"])))
+        row["promoted"] = bool(eligible and (not row["evicted"] or slug in grew))
+        if row["promoted"]:
+            row["evicted"] = None
+    universal = sorted((slug for slug, row in ledger.items() if row["promoted"] and row["scope"] == "universal"),
+                       key=lambda slug: (ledger[slug]["seen"], ledger[slug]["last_seen"], slug))
+    for slug in universal[:max(0, len(universal) - a.max_universal)]:
+        ledger[slug].update(promoted=False, evicted=today)
+        evicted += 1
+
+    decisions = decisions_path.read_text(encoding="utf-8") if decisions_path.exists() else "# Decisions\n"
+    decisions, queued = queue_decisions(decisions, extract_decisions(text), today, triage_path.stem)
+    if queued:
+        write_changed(decisions_path, decisions, a.dry_run)
+    write_changed(ledger_path, json.dumps(ledger, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+                  a.dry_run, atomic=True)
+    rebuild_rules(ledger, rules_dir, a.dry_run)
+    promoted = sum(row["promoted"] for row in ledger.values())
+    print(f"applied: {written} lessons written, {len(grew)} seen, {promoted} promoted, "
+          f"{evicted} evicted, {skipped_low} skipped-low, {queued} decisions queued")
     return 0
 
 
