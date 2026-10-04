@@ -1,1 +1,2 @@
-evals/results/
+evals/results/*
+!evals/results/accepted.json
