@@ -25,7 +25,7 @@ For one session, read its digest. For efficiency metrics, use trace-analytics.
 ## Pipeline
 
 ```
-claude-auto/trace-analytics/candidates/{claude,dsh,opencode}-*.md   (trace-analytics timer, Sun 15:00 ET)
+claude-auto/trace-analytics/candidates/{claude,dsh,opencode}-*.md   (trace-analytics timer, Mon 14:00 ET)
   -> lib/trace_analytics/digest.py --verify              (claude: sanitized digest + leak check)
   -> lib/trace_analytics/digest.py --format dsh|opencode (dsh/opencode: sanitized digest; NUMBERS-only
                                                            reasoning stats always in the header)

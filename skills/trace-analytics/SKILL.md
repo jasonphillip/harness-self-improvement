@@ -43,4 +43,4 @@ reasoning chars >6x visible output chars. Any flagged session becomes a candidat
   reuses ingest-claude-history patterns + generic key/token patterns) and cut to 500 chars.
 - State files cache the analyzed record per path+mtime; unchanged files are replayed, not re-read. Delete the state
   file (or `--no-cache`) to force a full re-parse.
-- Timer: `systemd/user/trace-analytics.timer` — Sun 22:00 ET, before wiki-retro 23:30.
+- Timer: `systemd/user/trace-analytics.timer` — Mon 14:00 ET, before trace-triage (Mon 14:15 ET).
