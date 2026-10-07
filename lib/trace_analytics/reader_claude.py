@@ -36,6 +36,9 @@ from .model import SessionRecord, ToolCall
 from .redact import redact_prompt
 
 DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
+DEFAULT_ROOTS = (DEFAULT_ROOT,
+                 os.path.expanduser("~/.corpus/claude-history/raw_jsonl/laptop"),
+                 os.path.expanduser("~/.corpus/claude-history/raw_jsonl/winhost"))
 
 _TS_RX = re.compile(r'"timestamp":"([^"]+)"')
 _SYSREM_RX = re.compile(r"<system-reminder>[\s\S]*?</system-reminder>", re.I)
@@ -368,6 +371,31 @@ def iter_sessions(root: str = DEFAULT_ROOT, since: Optional[datetime] = None,
         if isinstance(state, dict):
             state[key] = {"mtime": st.st_mtime}
         yield rec
+
+
+def iter_roots(roots=DEFAULT_ROOTS, since: Optional[datetime] = None,
+               state: Optional[dict] = None) -> Iterator[SessionRecord]:
+    """Scan roots in priority order. A local main-session copy wins by session ID."""
+    seen = set()
+    for index, root in enumerate(roots):
+        root = os.path.abspath(os.path.expanduser(str(root)))
+        if not os.path.exists(root):
+            continue
+        host = ("laptop" if "laptop" in root or Path(root).name == "mac" else
+                "winhost" if Path(root).name == "winhost" else
+                "host1" if index == 0 else Path(root).name)
+        for rec in iter_sessions(root, since=since, state=state):
+            key = (rec.session_id, rec.subagent,
+                   rec.extra.get("parent_session") if rec.subagent else None)
+            if key in seen:
+                continue
+            seen.add(key)
+            rec.extra["host"] = host
+            if rec.project:
+                rec.project = Path(rec.project.rstrip("/")).name
+            elif rec.path:
+                rec.project = Path(rec.path).parent.name.rsplit("-projects-", 1)[-1]
+            yield rec
 
 
 __all__ = ["iter_sessions", "parse_file", "classify_user_text", "args_hash", "DEFAULT_ROOT"]

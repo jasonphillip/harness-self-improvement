@@ -83,6 +83,10 @@ def render_markdown(summary: dict, records: list[SessionRecord] | None = None, *
     L.append(f"- **Sessions analyzed:** {summary.get('sessions',0)} "
              f"({summary.get('sessions_cached',0)} replayed from cache, unchanged; "
              f"{summary.get('subagent_sessions',0)} sub-agent)  ·  **projects:** {summary.get('projects',0)}")
+    if harness == "claude":
+        hosts = summary.get("host_sessions") or {}
+        L.append("- **Per-host sessions:** " + ", ".join(f"{host} {hosts.get(host, 0)}" for host in
+                 ("host1", "laptop", "winhost")))
     L.append("- **Tool outputs never included.** Prompts are redacted and truncated to 500 chars.")
     L.append("")
     L.append("## Totals")
@@ -149,8 +153,13 @@ def render_markdown(summary: dict, records: list[SessionRecord] | None = None, *
     for name, data in (summary.get("signals") or {}).items():
         L.append(f"| {name} | {data['count']} | {', '.join(data['session_ids'])} |")
     L.append("")
-    statuses = Counter(r.get("corrected_status") for r in rows if r.get("harness") == "claude")
-    L.append("CORRECTED status: " + ", ".join(f"{k} {v}" for k, v in sorted(statuses.items())))
+    from .corrected import eligible
+    eligible_rows = [r for r in (records or []) if eligible(r)]
+    statuses = Counter(r.extra.get("corrected_status", "unjudged") for r in eligible_rows)
+    excluded = sum(r.harness == "claude" for r in (records or [])) - len(eligible_rows)
+    L.append(f"CORRECTED status: judged {statuses['judged'] + statuses['uncalibrated']}, "
+             f"no-hit {statuses['no-hit']}, excluded {excluded} (subagent/private-project), "
+             f"unjudged {statuses['unjudged']}")
     L.append("")
     L.append("| permission mode | denials | tool calls | denials per 100 calls |")
     L.append("|---|---:|---:|---:|")

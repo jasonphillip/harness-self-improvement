@@ -52,7 +52,7 @@ def judge(records, *, run_cap=1.0, runner=subprocess.run, guard=spend_guard, thr
         if not eligible(rec):
             continue
         rec.extra["corrected"] = 0
-        rec.extra["corrected_status"] = "unjudged"
+        rec.extra["corrected_status"] = "no-hit" if not rec.extra.get("corrected_prefilter") else "unjudged"
         if not rec.extra.get("corrected_prefilter"):
             continue
         for hit in collect_correction_hits(Path(rec.path)):

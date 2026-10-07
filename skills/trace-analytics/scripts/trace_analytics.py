@@ -135,9 +135,12 @@ def run_format(fmt: str, args) -> dict | None:
     if reader is None or not hasattr(reader, "iter_sessions"):
         print(f"[{fmt}] reader not available (lib/trace_analytics/reader_{fmt}.py missing) — skipped")
         return None
-    root = args.root or getattr(reader, "DEFAULT_ROOT", None) or DEFAULT_ROOTS.get(fmt, "")
-    root = os.path.expanduser(str(root))
-    if not os.path.exists(root):
+    roots = ([os.path.expanduser(p) for p in args.roots.split(",") if p.strip()] if fmt == "claude" and args.roots
+             else [os.path.expanduser(args.root)] if args.root else
+             list(reader.DEFAULT_ROOTS) if fmt == "claude" else
+             [getattr(reader, "DEFAULT_ROOT", None) or DEFAULT_ROOTS.get(fmt, "")])
+    root = ",".join(roots) if fmt == "claude" else roots[0]
+    if not any(os.path.exists(p) for p in roots):
         print(f"[{fmt}] root not found: {root} — skipped")
         return None
     since = parse_since(args.since)
@@ -153,7 +156,8 @@ def run_format(fmt: str, args) -> dict | None:
     cohort_records: list[SessionRecord] = []
     n_seen = 0
     scan_since = min(since, now - timedelta(days=30)) if fmt == "claude" and since else since
-    for rec in reader.iter_sessions(root, since=scan_since, state=state):
+    source = reader.iter_roots(roots, since=scan_since, state=state) if fmt == "claude" else reader.iter_sessions(root, since=scan_since, state=state)
+    for rec in source:
         n_seen += 1
         if fmt == "claude":
             cohort_records.append(rec)
@@ -169,7 +173,11 @@ def run_format(fmt: str, args) -> dict | None:
                 rec.extra["corrected"] = int(rec.extra.get("corrected_prefilter") or 0) if corrected.eligible(rec) else 0
                 rec.extra["corrected_status"] = "unjudged"
         else:
-            corrected.judge(records, run_cap=args.run_cap_usd)
+            try:
+                corrected.judge(records, run_cap=args.run_cap_usd)
+            except Exception as exc:
+                print(f"[claude] correction judge failed: {type(exc).__name__}; eligible hits remain unjudged",
+                      file=sys.stderr)
     p90 = core.apply_human_signals(records, now=now, cohort_records=cohort_records if fmt == "claude" else None)
     # write analyzed records back into the state (only for entries using the {"mtime": ...} dict convention)
     if not args.no_cache:
@@ -197,6 +205,10 @@ def run_format(fmt: str, args) -> dict | None:
     if args.dry_run:
         print(f"[{fmt}] root={root} since={args.since or 'all'} files_seen={n_seen} sessions={len(records)} "
               f"(cached {skipped_cached}) flagged={len(flagged)} elapsed={elapsed:.1f}s")
+        if fmt == "claude":
+            hosts = summary["host_sessions"]
+            print("per-host sessions: " + ", ".join(f"{name} {hosts.get(name, 0)}" for name in
+                  ("host1", "laptop", "winhost")))
         print(report.render_table(summary))
         t = summary["totals"]
         print(f"totals: turns={t['turns']} steps={t['steps']} calls={t['tool_calls']} errors={t['tool_errors']} "
@@ -242,6 +254,7 @@ def main(argv=None) -> int:
     ap.add_argument("--format", choices=HARNESSES, help="trace format / harness")
     ap.add_argument("--all-formats", action="store_true", help="run claude + codex (+ opencode/dsh if readers exist)")
     ap.add_argument("--root", help="trace store root (default per format)")
+    ap.add_argument("--roots", help="Claude roots in priority order, comma separated; overrides defaults")
     ap.add_argument("--since", default="7d", help="window: 7d | 24h | 2w | ISO | all (default 7d)")
     ap.add_argument("--out", help=f"report dir (default {DEFAULT_OUT})")
     ap.add_argument("--state", help=f"state file (default {DEFAULT_STATE_DIR}/<format>.json)")
@@ -264,9 +277,10 @@ def main(argv=None) -> int:
             return 0
         if not args.out:
             ap.error("calibrate-corrected --sample needs --out PATH")
-        root = os.path.expanduser(args.root or DEFAULT_ROOTS["claude"])
         reader = load_reader("claude")
-        records = list(reader.iter_sessions(root, since=parse_since(args.since)))
+        roots = ([os.path.expanduser(p.strip()) for p in args.roots.split(",") if p.strip()] if args.roots else
+                 [os.path.expanduser(args.root)] if args.root else list(reader.DEFAULT_ROOTS))
+        records = list(reader.iter_roots(roots, since=parse_since(args.since)))
         print(f"calibration sample: {corrected.sample(records, args.out, count=args.sample)} rows in {args.out}")
         return 0
     if not args.format and not args.all_formats:

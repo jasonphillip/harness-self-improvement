@@ -72,6 +72,27 @@ def test_low_skipped(tmp_path):
            "0 evicted, 0 downgraded-confidence, 1 skipped-low" in result.stdout
 
 
+def test_codex_only_queues_repo_agents_decision(tmp_path):
+    wiki = tmp_path / "wiki"
+    body = item() + "harness: codex\nrepo: /home/user/projects/skills\n"
+    run(wiki, report(tmp_path, body))
+    row = ledger(wiki)["check-errors"]
+    assert row["state"] == "reference"
+    assert row["target"] == "/home/user/projects/skills/AGENTS.md"
+    assert "Check errors before retrying." not in (wiki / "lessons/rules/universal.md").read_text()
+    assert "add to /home/user/projects/skills/AGENTS.md: Check errors before retrying." in (wiki / "DECISIONS.md").read_text()
+
+
+def test_mixed_sources_promote_claude_and_queue_codex(tmp_path):
+    wiki = tmp_path / "wiki"
+    body = item() + "harness: codex\nrepo: /home/user/projects/skills\nClaude sessions: abcdef12, 1234abcd, deadbeef\n"
+    run(wiki, report(tmp_path, body))
+    row = ledger(wiki)["check-errors"]
+    assert row["state"] == "promoted"
+    assert "Check errors before retrying." in (wiki / "lessons/rules/universal.md").read_text()
+    assert "add to /home/user/projects/skills/AGENTS.md: Check errors before retrying." in (wiki / "DECISIONS.md").read_text()
+
+
 def test_high_universal_promoted_on_first_sight(tmp_path):
     wiki = tmp_path / "wiki"
     result = run(wiki, report(tmp_path, item()))
@@ -394,7 +415,8 @@ def test_migrate_real_ledger_copy_idempotently(tmp_path):
         assert row["state"] == ("promoted" if old["promoted"] else "reference" if old["scope"] == "reference"
                                 else "pending" if old["confidence"] == "high" or old["cited"] >= 2
                                 else "candidate")
-        assert row["detector"] is row["precision"] is row["effect"] is None
+        assert (row["detector"], row["precision"], row["effect"]) == (
+            old.get("detector"), old.get("precision"), old.get("effect"))
     first = (rules / "ledger.json").read_bytes()
     run(wiki, path)
     assert (rules / "ledger.json").read_bytes() == first

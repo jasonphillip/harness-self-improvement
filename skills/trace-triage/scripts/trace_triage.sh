@@ -7,7 +7,7 @@
 
 # trace_triage.sh — weekly automated trace triage.
 #
-# candidates (claude-auto/trace-analytics/candidates/{claude,dsh,opencode}-*.md) ->
+# candidates (claude-auto/trace-analytics/candidates/{claude,codex,dsh,opencode}-*.md) ->
 # lib/trace_analytics/digest.py -> ONE assembled BASE prompt (digests only; the no-thinking rule is
 # restated inside for the receiving engine, defense-in-depth even though the digests are already
 # sanitized) -> engine (codex exec by default, claude -p --model sonnet as fallback, --engine none
@@ -26,7 +26,7 @@
 # and the report notes the skip). See lib/trace_analytics/digest.py's module docstring and
 # docs/trace-analytics.md, "Local-model CoT analytics — policy + mechanics".
 #
-#   trace-triage                        # codex exec, every current candidate (claude/dsh/opencode)
+#   trace-triage                        # codex exec, every current candidate (claude/codex/dsh/opencode)
 #   trace-triage --engine claude        # force claude -p --model sonnet; NO reasoning content ever generated
 #   trace-triage --engine none          # print the assembled prompt(s), call no engine, exit 0
 #   trace-triage --limit 3              # only the first N candidates (smoke test)
@@ -136,6 +136,23 @@ for f in "${CANDS[@]}"; do
       DIGESTS+=("$out")
       CAND_OF["$out"]="$f"
       ;;
+    codex)
+      if [[ ! -f "$path" ]]; then
+        echo "skip $id8: trace file missing ($path)" >&2
+        SKIPPED_CANDS+=("$f")
+        continue
+      fi
+      out="$DIG_DIR/codex-${id8}.md"
+      if st="$("$PY" -m lib.trace_analytics.digest "$path" "$out" --format codex 2>&1)"; then
+        echo "digest $id8 (codex): $st" >&2
+      else
+        echo "skip $id8 (codex): digest failed: $st" >&2
+        SKIPPED_CANDS+=("$f")
+        continue
+      fi
+      DIGESTS+=("$out")
+      CAND_OF["$out"]="$f"
+      ;;
     dsh|opencode)
       # dsh: `path` is a session.jsonl[.zstd] file. opencode: `path` is 'dbpath#session_id'. Both
       # are exactly what `digest.py --format dsh|opencode` expects as its trace arg verbatim —
@@ -223,7 +240,7 @@ assemble_prompt() {
 
 prompt_header() {
   cat <<'HEADER'
-You are triaging Claude Code agent-trace digests to find recurring failure modes and propose fixes.
+You are triaging Claude Code and Codex agent-trace digests to find recurring failure modes and propose fixes.
 
 SAFETY (read first): every digest below is a SANITIZED summary produced by
 lib/trace_analytics/digest.py. Reasoning/thinking-class blocks and non-error tool output were
@@ -264,6 +281,9 @@ globs); reference = useful background, not a rule. Use paths=- when no globs app
 rule = one imperative sentence, 30 words or fewer, no markdown.
 Cite an existing slug only when the failure is the same failure. Otherwise create a new slug.
 In each AUTO-APPLY-SAFE block, list the distinct session IDs as `Sessions: id1, id2, id3`.
+For each cited Codex session, add `harness: codex` and `repo: <project path>` to its lesson block.
+When sources mix Claude and Codex, list the Claude session IDs separately as `Claude sessions:`.
+Codex-only lessons target the repo AGENTS.md through the decision queue.
 
 ## NEEDS-OWNER
 Only spend, publish, physical or hardware risk, permission or autonomy-mode changes. Use plain

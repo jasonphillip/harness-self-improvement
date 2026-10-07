@@ -397,6 +397,7 @@ def summarize(records: list[SessionRecord], *, harness: str = "", root: str = ""
         "skipped_unchanged": skipped_unchanged,
         "subagent_sessions": sum(1 for r in records if r.subagent),
         "projects": len({r.project for r in records if r.project}),
+        "host_sessions": dict(Counter(r.extra.get("host", "host1") for r in records)) if harness == "claude" else {},
         "totals": {
             "turns": sum(r.turns for r in records),
             "assistant_msgs": sum(r.assistant_msgs for r in records),

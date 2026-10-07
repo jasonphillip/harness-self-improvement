@@ -215,11 +215,11 @@ def fix_precondition(s: SessionTrace) -> list[Hit]:
 def remote_payload(s: SessionTrace) -> list[Hit]:
     """Rule: Write a complex remote script or payload to a local file, check it, copy it intact,
     then verify the result on the remote host.
-    Signature: ssh command carries a heredoc or inline script longer than 10 lines.
+    Signature: an ssh/scp command carries an inline script or payload longer than 10 lines.
     """
-    return [_hit(s, "ssh carries heredoc or >10-line inline payload", c) for c in s.calls
-            if c.name.lower() == "bash" and re.search(r"\bssh\b", str(c.args.get("command") or ""))
-            and ("<<" in str(c.args.get("command") or "") or str(c.args.get("command") or "").count("\n") > 10)]
+    return [_hit(s, "ssh carries >10-line inline payload", c) for c in s.calls
+            if c.name.lower() == "bash" and re.search(r"\b(?:ssh|scp)\b", str(c.args.get("command") or ""))
+            and str(c.args.get("command") or "").count("\n") > 10]
 
 
 def long_job(s: SessionTrace) -> list[Hit]:

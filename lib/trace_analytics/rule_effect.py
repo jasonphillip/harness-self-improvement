@@ -5,7 +5,10 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 
-def verdict(before_hits: int, after_hits: int, before_sessions: int, after_sessions: int) -> str:
+def verdict(before_hits: int, after_hits: int, before_sessions: int, after_sessions: int,
+            *, after_days: int | None = None) -> str:
+    if after_days is not None and (after_days < 14 or after_sessions < 20):
+        return "too early"
     if before_hits == after_hits == 0:
         return "no signal"
     if before_hits < 5 or before_sessions == 0 or after_sessions == 0:
@@ -51,7 +54,14 @@ def compute(row: dict, sessions: list, hits: list, today: date) -> dict:
             "before_model_mix": mix(before), "after_model_mix": mix(after),
             "before_window": [before_start.isoformat(), promoted.isoformat()],
             "after_window": [promoted.isoformat(), after_end.isoformat()],
-            "verdict": verdict(bh, ah, bn, an)}
+            "verdict": verdict(bh, ah, bn, an, after_days=(today - promoted).days)}
+
+
+def format_model_mix(mix: dict) -> str:
+    counts = {name: int(n) for name, n in mix.items() if name != "<synthetic>" and int(n) > 0}
+    total = sum(counts.values())
+    return ", ".join(f"{name} {round(100 * n / total)}%" for name, n in
+                     sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]) if total else "none"
 
 
 def summary(ledger: dict, today: date) -> str:
@@ -61,7 +71,9 @@ def summary(ledger: dict, today: date) -> str:
     evicted = sum(row.get("state") == "evicted" and row.get("evicted") and
                   _day(row["evicted"]) >= today - timedelta(days=7) for row in ledger.values())
     return (f"helping: {groups['helping']}\nnot helping: {groups['not helping']}\n"
-            f"insufficient data or no signal: {groups['insufficient data'] + groups['no signal'] + groups['unclear']}\n"
+            f"not yet measurable: {groups['too early'] + groups['insufficient data'] + groups['no signal'] + groups['unclear']} "
+            f"(too early {groups['too early']}, insufficient {groups['insufficient data']}, "
+            f"no signal {groups['no signal'] + groups['unclear']})\n"
             f"pending: {pending}\nevicted this week: {evicted}\n")
 
 
@@ -75,7 +87,7 @@ def render(ledger: dict, today: date) -> str:
             continue
         e = row.get("effect") or {}
         rate = lambda key: "n/a" if e.get(key) is None else str(e[key])
-        mix = lambda key: ", ".join(f"{k}:{v}" for k, v in (e.get(key) or {}).items()) or "none"
+        mix = lambda key: format_model_mix(e.get(key) or {})
         precision = row.get("precision")
         status = "advisory" if precision is None or precision < .7 else "calibrated"
         if e.get("status") == "unmeasured":

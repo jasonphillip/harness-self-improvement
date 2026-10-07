@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import json
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -117,6 +118,28 @@ def test_engine_none_leaves_candidates():
         r = w.run("--engine", "none")
         assert r.returncode == 0, r.stderr
         assert c.exists() and not w.archive.exists()
+
+
+def test_codex_candidate_is_digested_without_reasoning_or_success_output():
+    with tempfile.TemporaryDirectory() as td:
+        w = World(td)
+        source = w.root / "rollout-synthetic.jsonl"
+        rows = [
+            {"type": "session_meta", "payload": {"id": "abcdef12-0000-0000-0000-000000000000", "cwd": str(w.root)}},
+            {"type": "response_item", "payload": {"type": "reasoning", "text": "private reasoning"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "inspect"}},
+            {"type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "x"}},
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "x", "output": "private success output"}},
+        ]
+        source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        candidate = w.cands / "codex-abcdef12.md"
+        candidate.write_text(f"---\nharness: codex\npath: {source}\n---\n")
+        result = w.run("--engine", "none")
+        assert result.returncode == 0, result.stderr
+        assert "harness: codex" in result.stdout
+        assert "private reasoning" not in result.stdout
+        assert "private success output" not in result.stdout
+        assert candidate.exists()
 
 
 def test_failed_engines_leave_candidates():

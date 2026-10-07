@@ -56,6 +56,13 @@ def test_hit_metadata_and_local_evidence(tmp_path):
     assert len(hit.evidence) <= 120 and hit.session_id == "session"
 
 
+def test_remote_payload_counts_one_multiline_ssh_call(tmp_path):
+    cmd = "ssh winhost 'bash -s' <<'EOF'\n" + "echo work\n" * 11 + "EOF"
+    session = trace(tmp_path, [("Bash", {"command": cmd}, None)])
+    assert len(detectors.remote_payload(session)) == 1
+    assert detectors.remote_payload(trace(tmp_path, [("Bash", {"command": "ssh winhost <<EOF\necho tiny\nEOF"}, None)])) == []
+
+
 @pytest.mark.parametrize("before,after,expected", [(0, 0, "no signal"), (4, 5, "insufficient data"),
     (5, 2, "helping"), (5, 5, "not helping"), (10, 7, "unclear")])
 def test_verdict(before, after, expected):

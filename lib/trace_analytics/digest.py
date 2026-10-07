@@ -37,10 +37,9 @@ REASONING_HEAVY flag. Callers that DO include reasoning content must route it to
 read it locally — never to a Claude/Fable session (see skills/trace-triage/scripts/trace_triage.sh
 and docs/trace-analytics.md, "Local-model CoT analytics").
 
-CLI:  python3 -m lib.trace_analytics.digest <trace> <out.md> [--format claude|dsh|opencode]
+CLI:  python3 -m lib.trace_analytics.digest <trace> <out.md> [--format claude|codex|dsh|opencode]
                                             [--max-lines N] [--verify] [--include-reasoning]
-      (--format defaults to claude, the original single-format shape of this CLI; codex has no
-      digest reader yet. opencode's <trace> is 'dbpath#session_id', or pass --session-id.)
+      (--format defaults to claude. opencode's <trace> is 'dbpath#session_id', or pass --session-id.)
 """
 from __future__ import annotations
 
@@ -442,6 +441,94 @@ def make_digest(path, out, max_lines: int = 400, verify: bool = False) -> dict:
     if verify:
         stats["verify"] = _verify(path, text, cwd=parsed.get("cwd", ""))
     return stats
+
+
+def digest_codex(path, out, max_lines: int = 400) -> dict:
+    """Sanitize a Codex rollout: drop reasoning and successful tool output at parse time."""
+    from .reader_codex import _output_is_error, _output_text, _user_text
+    path, out = Path(path).expanduser(), Path(out).expanduser()
+    turns, calls = [], {}
+    sid, cwd, started, ended = path.stem, "", "", ""
+    n_calls = n_errors = 0
+    item_open = False
+
+    def slot():
+        if not turns:
+            turns.append({"prompt": "(pre-prompt/context)", "entries": [], "amsgs": 0})
+        return turns[-1]
+
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            stamp = row.get("timestamp") or ""
+            started = started or stamp
+            ended = stamp or ended
+            kind, payload = row.get("type"), row.get("payload") or {}
+            if kind == "session_meta":
+                sid = str(payload.get("id") or payload.get("session_id") or sid)
+                cwd = _one_line(str(payload.get("cwd") or ""), 240)
+            elif kind == "event_msg" and payload.get("type") == "user_message":
+                if item_open:
+                    item_open = False
+                else:
+                    turns.append({"prompt": _one_line(str(payload.get("message") or ""), 300),
+                                  "entries": [], "amsgs": 0})
+            elif kind == "response_item":
+                typ = payload.get("type")
+                if typ == "message":
+                    role = payload.get("role")
+                    if role == "user":
+                        prompt = _user_text(payload.get("content")).strip()
+                        if prompt:
+                            turns.append({"prompt": _one_line(prompt, 300), "entries": [], "amsgs": 0})
+                            item_open = True
+                    elif role == "assistant":
+                        tr = slot()
+                        tr["amsgs"] += 1
+                        content = payload.get("content") or []
+                        for block in content if isinstance(content, list) else []:
+                            if isinstance(block, dict) and block.get("type") in {"output_text", "text"}:
+                                tr["entries"].append(("a", _first_line(str(block.get("text") or ""), 120)))
+                                break
+                elif typ in {"function_call", "custom_tool_call", "web_search_call", "tool_search_call",
+                             "image_generation_call", "local_shell_call"}:
+                    name = _one_line(str(payload.get("name") or typ), 60)
+                    args = payload.get("arguments", payload.get("input", payload.get("action", payload.get("queries"))))
+                    call = _Call(name, _args_compact(args))
+                    slot()["entries"].append(("t", call))
+                    n_calls += 1
+                    if payload.get("call_id"):
+                        calls[str(payload["call_id"])] = call
+                elif typ in {"function_call_output", "custom_tool_call_output", "tool_search_output"}:
+                    call = calls.get(str(payload.get("call_id")))
+                    if call and _output_is_error(payload.get("output")) is True:
+                        if call.ok is not False:
+                            n_errors += 1
+                        call.ok = False
+                        call.err = _one_line(_output_text(payload.get("output")), 160)
+            elif kind == "event_msg" and payload.get("type") in {"exec_command_end", "patch_apply_end"}:
+                call = calls.get(str(payload.get("call_id")))
+                failed = (payload.get("type") == "exec_command_end" and payload.get("exit_code") not in (None, 0)) or (
+                    payload.get("type") == "patch_apply_end" and payload.get("success") is False)
+                if call and failed and call.ok is not False:
+                    call.ok = False
+                    n_errors += 1
+    hist = Counter(c.name for tr in turns for kind, c in tr["entries"] if kind == "t")
+    head = ["---", "harness: codex", f"session_id: {_one_line(sid, 100)}", f"id8: {_id8(sid)}",
+            f"project: {cwd}", f"repo: {cwd}", f"started: {started}", f"ended: {ended}",
+            f"turns: {len(turns)}", f"tool_calls: {n_calls}", f"tool_errors: {n_errors}",
+            f"source: {path}", "sanitizer: trace_analytics.digest v1 — reasoning and non-error outputs dropped",
+            "---", "", "Tools: " + (", ".join(f"{n}x{c}" for n, c in hist.most_common()) or "(none)"), ""]
+    body = _shared_render_body(head, turns, max_lines, n_calls)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(body, encoding="utf-8")
+    return {"out": str(out), "lines": body.count("\n"), "turns": len(turns),
+            "tool_calls": n_calls, "tool_errors": n_errors}
 
 
 # ================================================================================================
@@ -987,7 +1074,7 @@ def main(argv=None) -> int:
         ap.error("--verify is only implemented for --format claude")
 
     if a.format == "codex":
-        ap.error("no codex digest reader yet (lib/trace_analytics/digest.py implements claude/dsh/opencode only)")
+        st = digest_codex(a.trace, a.out, max_lines=a.max_lines)
     elif a.format == "opencode":
         if a.session_id:
             db_path, session_id = a.trace, a.session_id

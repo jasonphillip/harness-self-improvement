@@ -255,9 +255,18 @@ def main(argv=None) -> int:
     written = skipped_low = evicted = downgraded = 0
     grew = set()
     written_slugs = set()
+    codex_decisions = []
     for title, slug, body in items:
         meta = parse_meta(body)
-        if meta["confidence"] == "high" and len({s.lower() for s in _SESSION_ID_RX.findall(body)}) < 3:
+        codex_source = bool(re.search(r"^harness:\s*codex\s*$", body, re.M | re.I))
+        claude_source = bool(re.search(r"^Claude sessions:\s*\S", body, re.M | re.I))
+        claude_ids_line = re.search(r"^Claude sessions:\s*(.*)$", body, re.M | re.I)
+        repo_match = re.search(r"^repo:\s*(/[^\n]+)", body, re.M)
+        target = str(Path(repo_match.group(1).strip()) / "AGENTS.md") if codex_source and repo_match else None
+        if codex_source and target and meta["rule"]:
+            codex_decisions.append(f"add to {target}: {meta['rule']}")
+        confidence_body = claude_ids_line.group(1) if codex_source and claude_ids_line else body
+        if meta["confidence"] == "high" and len({s.lower() for s in _SESSION_ID_RX.findall(confidence_body)}) < 3:
             meta["confidence"] = "medium"
             downgraded += 1
         if meta["confidence"] == "low":
@@ -270,6 +279,15 @@ def main(argv=None) -> int:
                             "promoted_date": None, "state": "reference", "detector": None,
                             "precision": None, "effect": None}
         row = ledger[slug]
+        source_harnesses = set(row.get("source_harnesses", ["claude"] if row.get("sources") else []))
+        source_harnesses.update((["codex"] if codex_source else []) + (["claude"] if claude_source or not codex_source else []))
+        if codex_source or "source_harnesses" in row:
+            row["source_harnesses"] = sorted(source_harnesses)
+        if target:
+            row["target"] = target
+        codex_only = source_harnesses == {"codex"}
+        if codex_only:
+            meta["scope"] = "reference"
         if triage_path.name not in row["sources"]:
             row.update(title=title, cited=row["cited"] + 1, last_seen=today)
             row["seen"] = row["cited"]
@@ -284,6 +302,8 @@ def main(argv=None) -> int:
             row["sources"].append(triage_path.name)
             grew.add(slug)
         row["confidence"] = max(row["confidence"], meta["confidence"], key=_CONFIDENCE.get)
+        if codex_only:
+            row.update(scope="reference", promoted=False, state="reference")
         dest = lessons_dir / f"{slug}.md"
         if dest.exists() or slug in written_slugs:
             continue
@@ -344,7 +364,7 @@ def main(argv=None) -> int:
     pending = sum(row["state"] == "pending" for row in ledger.values())
 
     decisions = decisions_path.read_text(encoding="utf-8") if decisions_path.exists() else "# Decisions\n"
-    decisions, queued = queue_decisions(decisions, extract_decisions(text), today, triage_path.stem)
+    decisions, queued = queue_decisions(decisions, extract_decisions(text) + codex_decisions, today, triage_path.stem)
     if queued:
         write_changed(decisions_path, decisions, a.dry_run)
     write_changed(ledger_path, json.dumps(ledger, indent=2, ensure_ascii=False, sort_keys=True) + "\n",

@@ -25,10 +25,11 @@ For one session, read its digest. For efficiency metrics, use trace-analytics.
 ## Pipeline
 
 ```
-claude-auto/trace-analytics/candidates/{claude,dsh,opencode}-*.md   (trace-analytics timer, Mon 14:00 ET)
+claude-auto/trace-analytics/candidates/{claude,codex,dsh,opencode}-*.md   (trace-analytics timer, Mon 14:00 ET)
   -> lib/trace_analytics/digest.py --verify              (claude: sanitized digest + leak check)
   -> lib/trace_analytics/digest.py --format dsh|opencode (dsh/opencode: sanitized digest; NUMBERS-only
                                                            reasoning stats always in the header)
+  -> lib/trace_analytics/digest.py --format codex        (codex: reasoning and non-error outputs dropped)
   -> claude-auto/trace-triage/digests/<id8>.md            (+ <id8>.reasoning.md — local-model CoT
                                                            excerpts, codex-only, see below)
   -> ONE assembled BASE prompt (digests only, no-thinking rule restated inside) + an optional
@@ -67,6 +68,8 @@ Use `universal` for any project, `paths` with comma-separated file globs, or `re
 Reports without metadata become medium-confidence reference pages. Each report filename counts once per slug in the ledger.
 The ledger retains the highest confidence. A nonempty rule becomes eligible at high confidence or after two reports at medium confidence.
 Reference entries never promote. Rule text becomes one line, loses leading markdown markers and backticks, and stops at 240 characters.
+Codex-derived blocks carry `harness: codex` and `repo: <absolute path>`. Codex-only rules stay `reference` and queue `add to <repo>/AGENTS.md: <rule>` in `DECISIONS.md`.
+For mixed sources, add `Claude sessions: <ids>`; Claude promotion proceeds and the Codex decision is also queued.
 Rules rebuild from the ledger; `paths` rules carry YAML frontmatter. The universal cap defaults to 12.
 `seen` remains for compatibility; `cited` is its synchronized alias. Both count distinct reports citing a slug, not recurrence.
 Existing promoted universal rules keep their slots. Eligible rules wait in `rules/pending.md` when the cap is full.
@@ -82,7 +85,7 @@ The orchestrator owns the `~/.claude/rules/lessons` symlink; this pipeline never
 ## Run
 
 ```bash
-trace-triage                          # codex exec, every current candidate (claude/dsh/opencode)
+trace-triage                          # codex exec, every current candidate (claude/codex/dsh/opencode)
 trace-triage --engine claude          # force claude -p --model sonnet; no reasoning content ever generated
 trace-triage --engine none            # print the assembled prompt, call no engine, exit 0 (inspect before spending)
 trace-triage --limit 3                # only the first N candidates — smoke test / cost control
@@ -109,6 +112,7 @@ shells out to `codex`/`claude`).
 
 ```bash
 python3 -m lib.trace_analytics.digest <trace.jsonl> <out.md> --verify                 # claude
+python3 -m lib.trace_analytics.digest <rollout.jsonl> <out.md> --format codex         # codex, sanitized
 python3 -m lib.trace_analytics.digest <session.jsonl.zstd> <out.md> --format dsh      # dsh, numbers only
 python3 -m lib.trace_analytics.digest <session.jsonl.zstd> <out.md> --format dsh --include-reasoning  # + CoT
 python3 -m lib.trace_analytics.digest "dbpath#session_id" <out.md> --format opencode  # opencode
@@ -130,8 +134,7 @@ output to `codex exec` or read it locally — never paste it into a Claude/Fable
   digested to `triaged/<date>/skipped/`. A candidate the input budget kept out of the prompt
   (1,000,000 bytes for codex, newest first) stays for the next run. `--no-archive` and
   `--engine none` move nothing.
-- A candidate whose harness is `codex` (no digest reader for that format yet) is skipped (logged,
-  not an error). claude/dsh/opencode candidates are all digested (see pipeline above).
+- Claude, Codex, dsh, and opencode candidates are digested. Failed digests are skipped and logged.
 - A candidate whose `--verify` fails is **excluded** from the assembled prompt (fail-closed per
   file) and logged to stderr with the reason — see `digest.py`'s `_verify` docstring for the
   documented false-positive class (a render-boilerplate-adjacent shingle match, not a content
