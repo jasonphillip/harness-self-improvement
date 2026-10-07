@@ -42,6 +42,12 @@ _SYSREM_RX = re.compile(r"<system-reminder>[\s\S]*?</system-reminder>", re.I)
 _CMD_NAME_RX = re.compile(r"<command-name>\s*/?([^<\s]+)\s*</command-name>")
 _CMD_ARGS_RX = re.compile(r"<command-args>([\s\S]*?)</command-args>")
 _CMD_MSG_RX = re.compile(r"<command-message>([\s\S]*?)</command-message>")
+_CORRECTION_RX = re.compile(r"\b(?:no[,.:;!]|not what i asked|wr(?:ong|nog)\b|i said\b|stop\b|undo\b|revert\b|that['’]?s not\b|you didn['’]?t\b|ag(?:ain|ian)\b)", re.I)
+_DENIAL_RX = re.compile(r"doesn['’]?t want to proceed|\b(?:permission denied|permission rejection|user denied|denied by user|hook blocked|blocked by hook)\b", re.I)
+_GENERIC_DENIAL_RX = re.compile(r"\bdenied\b", re.I)
+_DONE_RX = re.compile(r"verified_done_gate.{0,100}\b(?:passed|pass|success)\b", re.I | re.S)
+_INTERRUPT = "[Request interrupted by user"
+_HEALTH = "-home-user-projects-private-project"
 
 # Local/builtin slash commands are not model turns.
 BUILTIN_COMMANDS = {
@@ -120,6 +126,43 @@ def _usage_input(u: dict) -> int:
         int(u.get("cache_creation_input_tokens") or 0)
 
 
+def is_correction_prefilter(text: str) -> bool:
+    return bool(_CORRECTION_RX.search(text)) and not bool(re.fullmatch(r"\s*no[.!]?\s*(?:thanks)?\s*", text, re.I))
+
+
+def _eligible(path: Path, subagent: bool = False) -> bool:
+    return not subagent and _HEALTH not in path.parts
+
+
+def collect_correction_hits(path: Path) -> list[dict]:
+    """Collect bounded, redacted windows only when judging or sampling."""
+    if not _eligible(path, _is_subagent_path(path)):
+        return []
+    previous = ""
+    hits = []
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("isSidechain") or row.get("isMeta"):
+                continue
+            content = (row.get("message") or {}).get("content")
+            if row.get("type") == "assistant":
+                text = _prompt_text(content)
+                if text:
+                    previous = text[-200:]
+            elif row.get("type") == "user" and "toolUseResult" not in row:
+                if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                    continue
+                text = classify_user_text(_prompt_text(content))
+                if text and is_correction_prefilter(text):
+                    window = redact_prompt(previous[-200:], limit=200, emails=True) + "\n" + redact_prompt(text[:200], limit=200, emails=True)
+                    hits.append({"state": window[:400]})
+    return hits
+
+
 def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
     """Stream one JSONL file into a SessionRecord (no derived fields)."""
     if subagent is None:
@@ -129,6 +172,7 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
     first_ts: Optional[str] = None
     last_ts: Optional[str] = None
     seen_msg: set[str] = set()
+    usage_by_id: dict[str, tuple[int, int, int]] = {}
     by_id: dict[str, ToolCall] = {}
     per_turn_msgs: dict[int, int] = {}
     max_in = 0
@@ -139,6 +183,10 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
     n_tool_result_lines = 0
     n_lines = 0
     bad = 0
+    interrupted = denied = corrected_prefilter = noncached_input = 0
+    permission_mode = None
+    verified_done = reverted = False
+    edited_paths: set[str] = set()
 
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -146,7 +194,8 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
             if len(line) < 2:
                 continue
             # fast path: bulk tool_result lines without an error flag need no parse
-            if '"type":"tool_result"' in line and '"is_error":true' not in line and '"type":"user"' in line:
+            if ('"type":"tool_result"' in line and '"is_error":true' not in line and '"type":"user"' in line
+                    and not _DENIAL_RX.search(line) and not _DONE_RX.search(line)):
                 n_tool_result_lines += 1
                 m = _TS_RX.search(line)
                 if m:
@@ -160,6 +209,12 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
             if not isinstance(o, dict):
                 continue
             t = o.get("type")
+            if permission_mode is None:
+                mode = o.get("permissionMode")
+                if not mode and isinstance(o.get("permission"), dict):
+                    mode = o["permission"].get("mode")
+                if isinstance(mode, str) and mode:
+                    permission_mode = mode
             ts = o.get("timestamp")
             if ts:
                 last_ts = ts
@@ -170,6 +225,8 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
             if not agent_id and o.get("agentId"):
                 agent_id = o["agentId"]
             if t not in ("user", "assistant"):
+                if t == "system" and _DONE_RX.search(str(o.get("content", ""))[:1000]):
+                    verified_done = True
                 continue
             if first_ts is None and ts:
                 first_ts = ts
@@ -183,13 +240,22 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
                     rec.assistant_msgs += 1
                     tk = max(turn, 1)
                     per_turn_msgs[tk] = per_turn_msgs.get(tk, 0) + 1
-                    u = msg.get("usage") or {}
-                    if u:
-                        max_in = max(max_in, _usage_input(u))
-                        out_tokens += int(u.get("output_tokens") or 0)
+                u = msg.get("usage") or {}
+                if u:
+                    current = (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0), _usage_input(u))
+                    old = usage_by_id.get(mid, (0, 0, 0))
+                    usage_by_id[mid] = tuple(max(a, b) for a, b in zip(old, current))
                 if isinstance(content, list):
                     for b in content:
                         if isinstance(b, dict) and b.get("type") == "tool_use":
+                            inp = b.get("input") or {}
+                            if isinstance(inp, dict):
+                                if b.get("name") in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:
+                                    edited_paths.add(str(inp.get("file_path") or inp.get("notebook_path") or ""))
+                                if b.get("name") in {"Bash", "bash"}:
+                                    cmd = str(inp.get("command") or "")
+                                    if re.search(r"\bgit\s+(?:revert|checkout\s+--|restore\b)", cmd) and any(p and p in cmd for p in edited_paths):
+                                        reverted = True
                             tc = ToolCall(name=str(b.get("name") or "?"), args_hash=args_hash(b.get("input")),
                                           turn=max(turn, 1), ok=None, ts=ts)
                             rec.tool_calls.append(tc)
@@ -204,6 +270,11 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
                         is_tool_result = True
+                        result_text = _prompt_text(b.get("content"))[:2000]
+                        if _DENIAL_RX.search(result_text) or (b.get("is_error") and _GENERIC_DENIAL_RX.search(result_text)):
+                            denied += 1
+                        if _DONE_RX.search(result_text):
+                            verified_done = True
                         tc = by_id.get(str(b.get("tool_use_id")))
                         err = bool(b.get("is_error"))
                         if tc is not None:
@@ -222,6 +293,9 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
             text = classify_user_text(_prompt_text(content))
             if text is None:
                 continue
+            interrupted += text.count(_INTERRUPT)
+            if _eligible(path, subagent) and is_correction_prefilter(text):
+                corrected_prefilter += 1
             turn += 1
             if not rec.first_prompt:
                 rec.first_prompt = redact_prompt(text)
@@ -239,8 +313,14 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
     a, b = _parse_ts(first_ts), _parse_ts(last_ts)
     if a and b:
         rec.wall_s = max(0.0, (b - a).total_seconds())
+    noncached_input = sum(row[0] for row in usage_by_id.values())
+    out_tokens = sum(row[1] for row in usage_by_id.values())
+    max_in = max((row[2] for row in usage_by_id.values()), default=0)
     rec.max_input_tokens = max_in or None
     rec.total_output_tokens = out_tokens or None
+    rec.extra.update(interrupted=interrupted, denied=denied, permission_mode=permission_mode,
+                     noncached_tokens=noncached_input + out_tokens, corrected_prefilter=corrected_prefilter,
+                     verified_done=verified_done, reverted=reverted)
     rec.extra["assistant_msgs_by_turn"] = {str(k): v for k, v in per_turn_msgs.items()}
     rec.extra["tool_result_lines"] = n_tool_result_lines
     rec.extra["lines"] = n_lines

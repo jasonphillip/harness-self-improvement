@@ -26,7 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
-from lib.trace_analytics import core, report  # noqa: E402
+from lib.trace_analytics import core, report, corrected  # noqa: E402
 from lib.trace_analytics.model import HARNESSES, SessionRecord  # noqa: E402
 
 DEFAULT_OUT = os.path.expanduser("~/trace-wiki/claude-auto/trace-analytics")
@@ -150,18 +150,30 @@ def run_format(fmt: str, args) -> dict | None:
 
     t0 = datetime.now()
     records: list[SessionRecord] = []
+    cohort_records: list[SessionRecord] = []
     n_seen = 0
-    for rec in reader.iter_sessions(root, since=since, state=state):
+    scan_since = min(since, now - timedelta(days=30)) if fmt == "claude" and since else since
+    for rec in reader.iter_sessions(root, since=scan_since, state=state):
         n_seen += 1
+        if fmt == "claude":
+            cohort_records.append(rec)
         if since is not None:
             dt = _rec_dt(rec)
             if dt is not None and dt < since:
                 continue
         records.append(rec)
-    core.analyze(records)   # fresh records: full derive; cached records: re-flag under current THRESHOLDS
+    core.analyze(cohort_records if fmt == "claude" else records)
+    if fmt == "claude":
+        if args.no_judge:
+            for rec in records:
+                rec.extra["corrected"] = int(rec.extra.get("corrected_prefilter") or 0) if corrected.eligible(rec) else 0
+                rec.extra["corrected_status"] = "unjudged"
+        else:
+            corrected.judge(records, run_cap=args.run_cap_usd)
+    p90 = core.apply_human_signals(records, now=now, cohort_records=cohort_records if fmt == "claude" else None)
     # write analyzed records back into the state (only for entries using the {"mtime": ...} dict convention)
     if not args.no_cache:
-        for rec in records:
+        for rec in (cohort_records if fmt == "claude" else records):
             ent = state.get(rec.path)
             if isinstance(ent, dict) and "mtime" in ent:
                 ent["record"] = core.record_to_cache(rec)
@@ -171,6 +183,7 @@ def run_format(fmt: str, args) -> dict | None:
     summary = core.summarize(records, harness=fmt, root=root, since=args.since, generated=gen,
                              skipped_unchanged=skipped_cached,
                              extra_meta={"elapsed_s": round(elapsed, 1), "files_seen": n_seen,
+                                         "cost_heavy_p90_tokens": p90,
                                          "state_file": str(state_path)})
     flagged = [r for r in records if r.flags]
     # optional narrowing of which flags make a session a candidate (default: any flag, per SPEC)
@@ -239,7 +252,23 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the per-session table only; no files, no changelog")
     ap.add_argument("--no-changelog", action="store_true", help="do not insert the wiki CHANGELOG line")
     ap.add_argument("--no-cache", action="store_true", help="ignore and do not write the state file")
+    ap.add_argument("--no-judge", action="store_true", help="keep correction prefilter only; label it unjudged")
+    ap.add_argument("--run-cap-usd", type=float, default=1.0, help="classifier cap (weekly default $1; backfill max $3)")
+    ap.add_argument("command", nargs="?", choices=["calibrate-corrected"])
+    ap.add_argument("--sample", type=int, default=30)
+    ap.add_argument("--labeled")
     args = ap.parse_args(argv)
+    if args.command == "calibrate-corrected":
+        if args.labeled:
+            print(json.dumps(corrected.calibrate(args.labeled, run_cap=args.run_cap_usd)))
+            return 0
+        if not args.out:
+            ap.error("calibrate-corrected --sample needs --out PATH")
+        root = os.path.expanduser(args.root or DEFAULT_ROOTS["claude"])
+        reader = load_reader("claude")
+        records = list(reader.iter_sessions(root, since=parse_since(args.since)))
+        print(f"calibration sample: {corrected.sample(records, args.out, count=args.sample)} rows in {args.out}")
+        return 0
     if not args.format and not args.all_formats:
         ap.error("need --format or --all-formats")
     core.reload_thresholds()

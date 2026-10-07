@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 from .model import SessionRecord, ToolCall
@@ -40,10 +41,10 @@ _DEFAULTS = {
 }
 THRESHOLDS: dict[str, int | float] = dict(_DEFAULTS)
 
-FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS", "REASONING_HEAVY")
+FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS", "REASONING_HEAVY", "HUMAN_CORRECTED")
 
 # Bump when record_to_cache() gains a field the re-flag path needs; older entries are re-parsed.
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 _REFLAG_EXTRA_KEYS = ("max_consecutive", "tool_calls_n")
 
 
@@ -155,6 +156,43 @@ def reflag(rec: SessionRecord) -> SessionRecord:
     return rec
 
 
+def _datetime(value):
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
+def apply_human_signals(records: list[SessionRecord], *, now=None,
+                        cohort_records: list[SessionRecord] | None = None) -> int | None:
+    """Recompute cohort-relative cost and the combined human flag on fresh and cached rows."""
+    now = now or datetime.now(timezone.utc)
+    cohort = sorted(int(r.extra.get("noncached_tokens") or 0) for r in (cohort_records if cohort_records is not None else records)
+                    if r.harness == "claude" and not r.subagent and r.extra.get("noncached_tokens") is not None
+                    and (dt := _datetime(r.started)) and now - timedelta(days=30) <= dt <= now)
+    threshold = None
+    if cohort:
+        rank = .9 * (len(cohort) - 1)
+        lo, hi = int(rank), min(int(rank) + 1, len(cohort) - 1)
+        threshold = int(cohort[lo] + (cohort[hi] - cohort[lo]) * (rank - lo) + .5)
+    for r in records:
+        extra = r.extra
+        signals = {}
+        if r.harness == "claude":
+            signals = {"INTERRUPTED": int(extra.get("interrupted") or 0),
+                       "DENIED": int(extra.get("denied") or 0),
+                       "CORRECTED": int(extra.get("corrected") or 0),
+                       "COST_HEAVY": int(bool(threshold is not None and not r.subagent and
+                                                (dt := _datetime(r.started)) and now - timedelta(days=30) <= dt <= now and
+                                                int(extra.get("noncached_tokens") or 0) > threshold))}
+        extra["signals"] = signals
+        r.flags = [f for f in r.flags if f != "HUMAN_CORRECTED"]
+        if signals.get("INTERRUPTED") and signals.get("CORRECTED") and extra.get("corrected_status") in {"judged", "uncalibrated"}:
+            r.flags.append("HUMAN_CORRECTED")
+    return threshold
+
+
 def analyze_one(rec: SessionRecord) -> SessionRecord:
     """Fill derived fields on one record (in place).
 
@@ -262,6 +300,12 @@ def session_row(rec: SessionRecord) -> dict:
         "reasoning_chars_total": rec.extra.get("reasoning_chars_total", 0) if isinstance(rec.extra, dict) else 0,
         "reasoning_chars_max": rec.extra.get("reasoning_chars_max", 0) if isinstance(rec.extra, dict) else 0,
         "reasoning_ratio": rec.extra.get("reasoning_ratio", 0.0) if isinstance(rec.extra, dict) else 0.0,
+        "signals": dict(rec.extra.get("signals") or {}),
+        "permission_mode": rec.extra.get("permission_mode"),
+        "noncached_tokens": rec.extra.get("noncached_tokens"),
+        "corrected_status": rec.extra.get("corrected_status", "unjudged"),
+        "verified_done": bool(rec.extra.get("verified_done")),
+        "reverted": bool(rec.extra.get("reverted")),
         "flags": list(rec.flags),
         "subagent": rec.subagent,
         "path": rec.path,
@@ -317,6 +361,31 @@ def summarize(records: list[SessionRecord], *, harness: str = "", root: str = ""
     tok_in = [r.max_input_tokens for r in records if r.max_input_tokens]
     tok_out = [r.total_output_tokens for r in records if r.total_output_tokens]
     flagged = [r for r in rows if r["flags"]]
+    signal_names = ("INTERRUPTED", "DENIED", "CORRECTED", "COST_HEAVY")
+    signal_summary = {name: {"count": sum(r["signals"].get(name, 0) for r in rows),
+                             "session_ids": [r["session_id"] for r in rows if r["signals"].get(name, 0)]}
+                      for name in signal_names}
+    mode_denials = {}
+    for row in rows:
+        if row["harness"] != "claude":
+            continue
+        mode = row["permission_mode"] or "unknown"
+        bucket = mode_denials.setdefault(mode, {"denials": 0, "tool_calls": 0})
+        bucket["denials"] += row["signals"].get("DENIED", 0)
+        bucket["tool_calls"] += row["tool_calls"]
+    for bucket in mode_denials.values():
+        bucket["per_100_calls"] = round(100 * bucket["denials"] / bucket["tool_calls"], 2) if bucket["tool_calls"] else 0.0
+    outcomes = {}
+    for row in rows:
+        if row["subagent"]:
+            continue
+        sig = row["signals"]
+        label = ("corrected" if sig.get("CORRECTED") and row["corrected_status"] != "unjudged" else
+                 "reverted" if row["reverted"] else
+                 "interrupted-only" if sig.get("INTERRUPTED") else
+                 "completed" if row["verified_done"] else "unknown")
+        outcomes[row["session_id"]] = label
+    distribution = dict(Counter(outcomes.values()))
     summary = {
         "harness": harness,
         "root": root,
@@ -343,6 +412,10 @@ def summarize(records: list[SessionRecord], *, harness: str = "", root: str = ""
         "tool_histogram": tools.most_common(top_tools),
         "tool_histogram_full_n": len(tools),
         "flag_counts": {f: flag_counts.get(f, 0) for f in FLAG_ORDER},
+        "signals": signal_summary,
+        "denials_by_mode": mode_denials,
+        "session_outcomes": {"distribution": distribution, "labeled_share": round(1 - distribution.get("unknown", 0) / len(outcomes), 3) if outcomes else 0.0,
+                             "labels": outcomes},
         "flagged": len(flagged),
         "sessions_table": rows,
         "outliers": _outliers(rows),

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .core import THRESHOLDS, FLAG_ORDER, session_row, id8 as _core_id8
 from .model import SessionRecord
 
 _WHY = {
+    "HUMAN_CORRECTED": "interrupted and then corrected by the user",
     "LOOP": "same (tool, args) repeated — {max_consecutive} consecutive / {repeat_max} total "
             "(thresholds {LOOP_CONSEC} consecutive, {LOOP_TOTAL} total)",
     "LONG_TURN": "{longest_turn} steps inside one user turn (threshold > {LONG_TURN})",
@@ -24,6 +26,7 @@ _WHY = {
                        "{reasoning_ratio}x visible output (threshold > {REASONING_RATIO}x)",
 }
 _CHECK = {
+    "HUMAN_CORRECTED": "Inspect the correction and the assistant action before it.",
     "LOOP": "Replay the turn: did the repeated call change state between tries? If not, the harness needs a "
             "stop-on-identical-call rule or the tool needs a clearer error message.",
     "LONG_TURN": "Was one prompt doing too many jobs? Compare against a 5-step budget: which steps were reads that "
@@ -136,6 +139,34 @@ def render_markdown(summary: dict, records: list[SessionRecord] | None = None, *
             continue
         L.append(f"- **{label}:** " + ", ".join(
             f"`{x['id8']}` {_short_project(x['project'])} = {_fmt_int(x[field])}" for x in xs))
+    L.append("")
+    L.append("## Human reaction and cost signals")
+    L.append("")
+    L.append(f"COST_HEAVY threshold: 30-day main-session p90 = {summary.get('cost_heavy_p90_tokens')} non-cached input plus output tokens.")
+    L.append("")
+    L.append("| signal | count | session ids |")
+    L.append("|---|---:|---|")
+    for name, data in (summary.get("signals") or {}).items():
+        L.append(f"| {name} | {data['count']} | {', '.join(data['session_ids'])} |")
+    L.append("")
+    statuses = Counter(r.get("corrected_status") for r in rows if r.get("harness") == "claude")
+    L.append("CORRECTED status: " + ", ".join(f"{k} {v}" for k, v in sorted(statuses.items())))
+    L.append("")
+    L.append("| permission mode | denials | tool calls | denials per 100 calls |")
+    L.append("|---|---:|---:|---:|")
+    for mode, data in sorted((summary.get("denials_by_mode") or {}).items()):
+        L.append(f"| {_md_cell(mode)} | {data['denials']} | {data['tool_calls']} | {data['per_100_calls']} |")
+    L.append("")
+    L.append("## Session outcomes (study)")
+    L.append("")
+    outcomes = summary.get("session_outcomes") or {}
+    L.append(f"Labeled share: {outcomes.get('labeled_share', 0):.1%}. Distribution: " +
+             ", ".join(f"{k} {v}" for k, v in sorted((outcomes.get("distribution") or {}).items())) + ".")
+    L.append("")
+    L.append("| session id | outcome |")
+    L.append("|---|---|")
+    for sid, label in (outcomes.get("labels") or {}).items():
+        L.append(f"| `{sid}` | {label} |")
     L.append("")
     L.append("## Candidates")
     L.append("")
