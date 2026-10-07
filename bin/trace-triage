@@ -14,4 +14,10 @@ set -euo pipefail
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
 
+case "${1:-}" in
+  effect|detector-sample|detector-precision)
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    exec "$PY" "$REPO/skills/trace-triage/scripts/rule_effect_cli.py" "$@" ;;
+esac
+
 exec "$REPO/skills/trace-triage/scripts/trace_triage.sh" "$@"

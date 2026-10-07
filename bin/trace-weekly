@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+"${TRACE_WEEKLY_ANALYTICS:-$REPO/bin/trace-analytics}" --all-formats --since 7d
+"${TRACE_WEEKLY_TRIAGE:-$REPO/bin/trace-triage}"
+if [[ "${TRACE_JUDGE:-0}" == "1" ]]; then
+  "${TRACE_WEEKLY_EFFECT:-$REPO/bin/trace-triage}" effect
+else
+  "${TRACE_WEEKLY_EFFECT:-$REPO/bin/trace-triage}" effect --no-judge
+fi

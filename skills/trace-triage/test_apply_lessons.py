@@ -96,6 +96,9 @@ def test_medium_needs_second_report_and_existing_page_is_preserved(tmp_path):
     wiki = tmp_path / "wiki"
     first = report(tmp_path, item(confidence="medium"))
     run(wiki, first)
+    assert ledger(wiki)["check-errors"]["state"] == "candidate"
+    pending = (wiki / "lessons/rules/pending.md").read_text()
+    assert "## Candidates" in pending and "check-errors" in pending
     page = wiki / "lessons/check-errors.md"
     original = (page.read_bytes(), page.stat().st_mtime_ns)
     assert not ledger(wiki)["check-errors"]["promoted"]
@@ -109,6 +112,15 @@ def test_medium_needs_second_report_and_existing_page_is_preserved(tmp_path):
     # same scope: the first wording stays in force (no weekly rewording of a loaded rule)
     assert row["rule"] == "Check errors before retrying."
     assert (page.read_bytes(), page.stat().st_mtime_ns) == original
+
+
+def test_candidate_migration_is_idempotent():
+    row = {"scope": "universal", "promoted": False, "evicted": None, "confidence": "medium",
+           "cited": 1, "seen": 1, "sources": [], "first_seen": "2026-10-01"}
+    apply.migrate_row(row)
+    first = dict(row)
+    apply.migrate_row(row)
+    assert row == first and row["state"] == "candidate"
 
 
 def test_same_report_twice_changes_no_content_or_mtime(tmp_path):
@@ -380,7 +392,8 @@ def test_migrate_real_ledger_copy_idempotently(tmp_path):
         assert row["promoted_date"] == (min(source.removeprefix("triage-").removeprefix("backfill-")[:10]
                                              for source in old["sources"]) if old["promoted"] else None)
         assert row["state"] == ("promoted" if old["promoted"] else "reference" if old["scope"] == "reference"
-                                else "pending")
+                                else "pending" if old["confidence"] == "high" or old["cited"] >= 2
+                                else "candidate")
         assert row["detector"] is row["precision"] is row["effect"] is None
     first = (rules / "ledger.json").read_bytes()
     run(wiki, path)
@@ -435,7 +448,7 @@ def test_high_requires_three_distinct_ids_and_pending_file(tmp_path):
     body = item(slug="short").replace("abcdef12, 1234abcd, deadbeef", "abcdef12, abcdef12, deadbeef")
     result = run(wiki, report(tmp_path, body))
     assert ledger(wiki)["short"]["confidence"] == "medium"
-    assert ledger(wiki)["short"]["state"] == "pending"
+    assert ledger(wiki)["short"]["state"] == "candidate"
     assert "1 downgraded-confidence" in result.stdout
     pending = (wiki / "lessons/rules/pending.md").read_text()
     assert "short" in pending and "Check errors before retrying." in pending
