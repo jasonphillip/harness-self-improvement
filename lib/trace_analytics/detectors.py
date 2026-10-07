@@ -124,17 +124,17 @@ def _error_kind(error: str) -> str:
 
 def reuse_contracts(s: SessionTrace) -> list[Hit]:
     """Rule: Reuse tool constraints already hit in this session: read before edit, keep version
-    tokens, use approved output paths, stop processes by exact PID or service.
-    Signature: >=2 errors of the same recognized tool-contract class in one session.
+    tokens. Signature: >=2 Edit/Write read-first errors or version-token mismatches.
+    Round-2 precision: 0.55 (20); Bash service matches were all false positives.
     """
     groups = defaultdict(list)
     for call in s.calls:
         error = call.error.lower()
         if re.search(r"\b(?:assertionerror|traceback)\b", error):
             continue
-        if call.name.lower() == "bash" and re.match(r"\s*(?:grep|test|diff)\b", str(call.args.get("command") or "")) and re.search(r"(?:exit(?:ed)?|code|status|non.zero).*\b[1-9]\b", error):
+        if call.name.lower() not in {"edit", "write"}:
             continue
-        match = re.search(r"must\s+read\s+first|file has not been read|version[ -]?token\s+mismatch|approved output path|exact pid|service", error)
+        match = re.search(r"must\s+read\s+first|file has not been read|not read yet|version[ -]?token\s+mismatch", error)
         if match:
             groups[(call.name, match.group().replace("-", " "))].append(call)
     return [_hit(s, f"{name}: repeated error x{len(calls)}: {kind}", calls[-1])
@@ -145,6 +145,7 @@ def pgrep_self_match(s: SessionTrace) -> list[Hit]:
     """Rule: Track background jobs by PID or task ID and never use broad pgrep or pkill
     patterns containing the current command text.
     Signature: pgrep -f or pkill -f pattern occurs again outside that invocation.
+    Round-2 precision: 0.90 (20); script text and skipped conditional pkill caused FPs.
     """
     out = []
     for call in s.calls:
@@ -154,6 +155,10 @@ def pgrep_self_match(s: SessionTrace) -> list[Hit]:
             start = cmd.rfind("\n", 0, match.start()) + 1
             end = cmd.find("\n", match.end())
             line = cmd[start:end if end >= 0 else len(cmd)]
+            if re.search(r"\b(?:printf|echo|cat)\b.*(?:>>?\s*\S+|\|\s*tee\s+\S+)", line):
+                continue
+            if match.group().startswith("pkill") and re.search(r"(?:&&|\|\|)\s*$", line[:match.start() - start]) and re.search(r"left (?:command|side) failed", call.error, re.I):
+                continue
             if len(pattern) >= 3 and "[" not in pattern and "^" != pattern[:1] and pattern in line.replace(match.group(), "", 1):
                 out.append(_hit(s, "pgrep/pkill -f pattern repeated in command", call))
                 break
@@ -187,6 +192,7 @@ def _poll_target(cmd: str) -> str:
 def monitor_polling(s: SessionTrace) -> list[Hit]:
     """Rule: Register one bounded monitor for background work and avoid repeated shell polling loops.
     Signature: >=3 consecutive Bash sleep/tail calls on one target, or while/sleep file polling.
+    Round-2 precision: 0.00 (20); bounded or background waits were not polling.
     """
     runs: dict[str, list[Call]] = defaultdict(list)
     out = []
@@ -217,6 +223,7 @@ def batch_reads(s: SessionTrace) -> list[Hit]:
     """Rule: Group related reads, queries, and checks before the first tool call. Run one
     acceptance check for the whole batch.
     Signature: >=4 consecutive assistant messages each make exactly one read-only call.
+    Round-2 precision: 0.00 (1); the only measured hit was false.
     """
     messages = []
     for call in s.calls:
@@ -246,6 +253,7 @@ def fix_precondition(s: SessionTrace) -> list[Hit]:
     first, then continue with the other targets.
     Proxy signature: same normalized error on >=2 distinct target args, with no successful
     intervening Bash/Write/Edit fix. False positives need precision labeling.
+    Round-2 precision: 0.15 (20); errors differed or were fixed immediately.
     """
     seen = {}
     for i, call in enumerate(s.calls):
@@ -267,7 +275,9 @@ def fix_precondition(s: SessionTrace) -> list[Hit]:
 def remote_payload(s: SessionTrace) -> list[Hit]:
     """Rule: Write a complex remote script or payload to a local file, check it, copy it intact,
     then verify the result on the remote host.
-    Signature: an ssh/scp command carries an inline script or payload longer than 10 lines.
+    Signature: an ssh command carries an inline script longer than 10 lines and changes
+    remote state, or its result shows a quoting or syntax error.
+    Round-2 precision: 0.45 (20); read-only probes were false positives.
     """
     out = []
     for c in s.calls:
@@ -275,7 +285,21 @@ def remote_payload(s: SessionTrace) -> list[Hit]:
         if c.name.lower() != "bash" or not re.match(r"\s*(?:timeout\s+\d+(?:\.\d+)?\s+)?ssh\s+", cmd):
             continue
         if ("<<" in cmd or re.search(r"ssh\s+\S+\s+['\"]", cmd)) and cmd.count("\n") > 10:
-            out.append(_hit(s, "ssh carries >10-line inline payload", c))
+            # The first line can redirect local ssh output; inspect only the remote body.
+            lines = cmd.splitlines()
+            body_lines = lines[1:]
+            marker = re.search(r"<<-?\s*['\"]?([A-Za-z_][\w]*)", lines[0])
+            if marker and body_lines and re.match(rf"^{re.escape(marker.group(1))}(?:['\"])?$", body_lines[-1].strip()):
+                body_lines.pop()
+            body = "\n".join(body_lines)
+            unquoted_body = re.sub(r"'[^']*'|\"[^\"]*\"", "", body)
+            state_change = re.search(
+                r"(?m)(?:^|[;|&]\s*)(?:tee\b|sed\s+-i\b|mv\b|cp\b|rm\b|install\b|chmod\b|"
+                r"systemctl\s+(?:start|stop|restart|enable|disable)\b|docker\s+(?:run|rm|stop)\b|"
+                r"pip\s+install\b|apt\b|git\s+(?:commit|push|reset|checkout)\b)|(?<!<)>{1,2}\s*\S+", unquoted_body)
+            quoting_failure = re.search(r"unexpected EOF|syntax error|unmatched|bad substitution", c.error or c.output, re.I)
+            if state_change or quoting_failure:
+                out.append(_hit(s, "ssh carries >10-line state-changing or failed inline payload", c))
     return out
 
 
@@ -302,12 +326,12 @@ def judged(_s: SessionTrace) -> list[Hit]:
 
 
 DETECTORS: dict[str, Detector] = {
-    "reuse-learned-tool-contracts": Detector("signature", reuse_contracts, 2),
-    "pgrep-wait-loop-self-match": Detector("signature", pgrep_self_match, 2),
-    "monitor-tool-for-background-polling": Detector("signature", monitor_polling, 2),
-    "batch-related-work-first": Detector("signature", batch_reads, 2),
-    "fix-precondition-once-2026-08-22": Detector("signature", fix_precondition, 2),
-    "stage-complex-remote-payloads": Detector("signature", remote_payload, 2),
+    "reuse-learned-tool-contracts": Detector("signature", reuse_contracts, 3),
+    "pgrep-wait-loop-self-match": Detector("signature", pgrep_self_match, 3),
+    "monitor-tool-for-background-polling": Detector("judged", judged, 3),
+    "batch-related-work-first": Detector("judged", judged, 3),
+    "fix-precondition-once-2026-08-22": Detector("judged", judged, 3),
+    "stage-complex-remote-payloads": Detector("signature", remote_payload, 3),
     "long-running-jobs-survive-disconnect": Detector("judged", judged, 2),
     "report-outcomes-before-machinery": Detector("judged", judged),
     "freeze-requested-delta": Detector("judged", judged),

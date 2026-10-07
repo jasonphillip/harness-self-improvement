@@ -32,13 +32,7 @@ def trace(tmp_path, calls, *, prompts=("task",), model="claude-sonnet-4-5"):
      [("Edit", {}, "must Read first")]),
     ("pgrep-wait-loop-self-match", [("Bash", {"command": "pgrep -f worker; echo worker"}, None)],
      [("Bash", {"command": "pgrep -f worker"}, None)]),
-    ("monitor-tool-for-background-polling", [("Bash", {"command": "tail /tmp/log"}, None)] * 3,
-     [("Bash", {"command": "tail /tmp/log"}, None)] * 2),
-    ("batch-related-work-first", [("Read", {"file_path": f"/tmp/{i}"}, None) for i in range(4)],
-     [("Read", {}, None)] * 3),
-    ("fix-precondition-once-2026-08-22", [("Edit", {"file_path": f"/tmp/{i}"}, "File has not been read: /tmp/item") for i in range(2)],
-     [("Edit", {"file_path": "/tmp/one"}, "File has not been read: /tmp/item")]),
-    ("stage-complex-remote-payloads", [("Bash", {"command": "ssh host 'python3 - <<EOF\n" + "x=1\n" * 11 + "EOF'"}, None)],
+    ("stage-complex-remote-payloads", [("Bash", {"command": "ssh host 'python3 - <<EOF\n" + "chmod 700 /tmp/job\n" * 11 + "EOF'"}, None)],
      [("Bash", {"command": "ssh host uptime"}, None)]),
 ])
 def test_signature_positive_negative(tmp_path, slug, positive, negative):
@@ -58,7 +52,7 @@ def test_detector_version_migration_clears_changed_measurements():
               "report-outcomes-before-machinery": {"detector_version": 1, "precision": .9, "effect": {"verdict": "helping"}}}
     changed = detectors.migrate_ledger(ledger)
     assert changed == {"reuse-learned-tool-contracts"}
-    assert ledger["reuse-learned-tool-contracts"]["detector_version"] == 2
+    assert ledger["reuse-learned-tool-contracts"]["detector_version"] == 3
     assert ledger["reuse-learned-tool-contracts"]["precision"] is None
     assert ledger["reuse-learned-tool-contracts"]["effect"] is None
     assert ledger["report-outcomes-before-machinery"]["precision"] == .9
@@ -75,7 +69,7 @@ def test_detector_migrate_command(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "detector-migrate: 1 changed"
     row = json.loads(ledger_path.read_text())["reuse-learned-tool-contracts"]
-    assert (row["detector_version"], row["precision"], row["effect"]) == (2, None, None)
+    assert (row["detector_version"], row["precision"], row["effect"]) == (3, None, None)
 
 
 @pytest.mark.parametrize("errors", [
@@ -93,6 +87,12 @@ def test_reuse_same_contract_class_across_paths(tmp_path):
         ("Edit", {}, "File has not been read: /tmp/b")]))
 
 
+def test_reuse_ignores_bash_service_errors_but_keeps_version_and_write(tmp_path):
+    assert not detectors.reuse_contracts(trace(tmp_path, [("Bash", {}, "service unavailable")]*2))
+    assert detectors.reuse_contracts(trace(tmp_path, [("Edit", {}, "version-token mismatch")]*2))
+    assert detectors.reuse_contracts(trace(tmp_path, [("Write", {}, "not read yet")]*2))
+
+
 @pytest.mark.parametrize("cmd", [
     "pgrep -f '[w]orker'; echo worker",
     "pgrep -f '^worker$'; echo worker",
@@ -105,6 +105,21 @@ def test_pgrep_ignores_safe_or_written_text(tmp_path, cmd):
 
 def test_pgrep_requires_same_command_line(tmp_path):
     assert not detectors.pgrep_self_match(trace(tmp_path, [("Bash", {"command": "pgrep -f worker\necho worker"}, None)]))
+
+
+@pytest.mark.parametrize("cmd", [
+    "printf 'pgrep -f worker; echo worker' | tee /tmp/worker.sh; bash /tmp/worker.sh",
+    "echo 'pkill -f worker; echo worker' >> /tmp/worker.sh; bash /tmp/worker.sh",
+])
+def test_pgrep_ignores_script_file_content(tmp_path, cmd):
+    assert not detectors.pgrep_self_match(trace(tmp_path, [("Bash", {"command": cmd}, None)]))
+
+
+@pytest.mark.parametrize("operator", ["&&", "||"])
+def test_pgrep_ignores_skipped_conditional_pkill(tmp_path, operator):
+    cmd = f"false {operator} pkill -f worker; echo worker"
+    assert not detectors.pgrep_self_match(trace(tmp_path, [("Bash", {"command": cmd}, "left command failed; exit code 1")]))
+    assert detectors.pgrep_self_match(trace(tmp_path, [("Bash", {"command": cmd}, None)]))
 
 
 def test_precondition_requires_same_error_and_nearby_distinct_targets(tmp_path):
@@ -125,28 +140,28 @@ def test_batch_reads_follow_output_are_dependent(tmp_path):
     independent = detectors.SessionTrace("synthetic", calls=[
         detectors.Call("Read", {"file_path": f"/tmp/{i}.py"}, 0, f"m{i}", "", output=f"content_{i}")
         for i in range(4)])
-    assert detectors.batch_reads(independent)
+    assert not detectors.DETECTORS["batch-related-work-first"].fn(independent)
 
 
 def test_monitor_ignores_script_and_one_tail(tmp_path):
     script = "cat > /tmp/poll.sh <<'EOF'\nwhile test -f /tmp/done; do tail /tmp/log; sleep 1; done\nEOF"
     assert not detectors.monitor_polling(trace(tmp_path, [("Bash", {"command": script}, None)]))
     assert not detectors.monitor_polling(trace(tmp_path, [("Bash", {"command": "tail /tmp/log"}, None)]))
-    assert detectors.monitor_polling(trace(tmp_path, [("Bash", {"command": "until test -f /tmp/done; do sleep 1; done"}, None)]))
+    assert not detectors.DETECTORS["monitor-tool-for-background-polling"].fn(trace(tmp_path, [("Bash", {"command": "until test -f /tmp/done; do sleep 1; done"}, None)]))
 
 
 def test_monitor_poll_window(tmp_path):
     calls = [detectors.Call("Bash", {"command": "tail /tmp/log"}, 0, f"m{i}", ts)
              for i, ts in enumerate(("2026-10-07T00:00:00Z", "2026-10-07T00:01:00Z", "2026-10-07T00:11:01Z"))]
-    assert not detectors.monitor_polling(detectors.SessionTrace("synthetic", calls=calls))
+    assert not detectors.DETECTORS["monitor-tool-for-background-polling"].fn(detectors.SessionTrace("synthetic", calls=calls))
     calls[-1].ts = "2026-10-07T00:09:00Z"
-    assert detectors.monitor_polling(detectors.SessionTrace("synthetic", calls=calls))
+    assert not detectors.DETECTORS["monitor-tool-for-background-polling"].fn(detectors.SessionTrace("synthetic", calls=calls))
 
 
 def test_remote_payload_needs_remote_first_token_and_long_body(tmp_path):
     body = "echo ssh host\n" * 11
     assert not detectors.remote_payload(trace(tmp_path, [("Bash", {"command": "cat > /tmp/script <<'EOF'\n" + body + "EOF"}, None)]))
-    assert detectors.remote_payload(trace(tmp_path, [("Bash", {"command": "timeout 30 ssh host '" + body + "'"}, None)]))
+    assert not detectors.remote_payload(trace(tmp_path, [("Bash", {"command": "timeout 30 ssh host '" + body + "'"}, None)]))
 
 
 def test_hit_metadata_and_local_evidence(tmp_path):
@@ -157,10 +172,47 @@ def test_hit_metadata_and_local_evidence(tmp_path):
 
 
 def test_remote_payload_counts_one_multiline_ssh_call(tmp_path):
-    cmd = "ssh winhost 'bash -s' <<'EOF'\n" + "echo work\n" * 11 + "EOF"
+    cmd = "ssh winhost 'bash -s' <<'EOF'\n" + "chmod 700 /tmp/work\n" * 11 + "EOF"
     session = trace(tmp_path, [("Bash", {"command": cmd}, None)])
     assert len(detectors.remote_payload(session)) == 1
     assert detectors.remote_payload(trace(tmp_path, [("Bash", {"command": "ssh winhost <<EOF\necho tiny\nEOF"}, None)])) == []
+
+
+@pytest.mark.parametrize("statement", ["echo x > /tmp/x", "echo x >> /tmp/x", "tee /tmp/x",
+    "sed -i s/a/b/ /tmp/x", "mv a b", "cp a b", "rm a", "install a b", "chmod 700 a",
+    "systemctl restart app", "docker run image", "pip install pkg", "apt update", "git push"])
+def test_remote_payload_state_change(tmp_path, statement):
+    cmd = "ssh host 'bash -s' <<'EOF'\n" + "true\n" * 11 + statement + "\nEOF"
+    assert detectors.remote_payload(trace(tmp_path, [("Bash", {"command": cmd}, None)]))
+
+
+@pytest.mark.parametrize("error", ["unexpected EOF", "syntax error", "unmatched quote", "bad substitution"])
+def test_remote_payload_quoting_failure(tmp_path, error):
+    cmd = "ssh host 'bash -s' <<'EOF'\n" + "cat /tmp/status\n" * 11 + "EOF"
+    assert detectors.remote_payload(trace(tmp_path, [("Bash", {"command": cmd}, error)]))
+
+
+def test_remote_payload_read_only_probe_and_local_redirect(tmp_path):
+    cmd = "ssh host 'bash -s' <<'EOF' > /tmp/local-output\n" + "cat /tmp/status\n" * 11 + "EOF"
+    assert not detectors.remote_payload(trace(tmp_path, [("Bash", {"command": cmd}, None)]))
+    quoted = "ssh host 'bash -s' <<'EOF'\n" + "echo 'a > b'\n" * 11 + "EOF"
+    assert not detectors.remote_payload(trace(tmp_path, [("Bash", {"command": quoted}, None)]))
+
+
+def test_changed_detector_versions():
+    for slug in ("reuse-learned-tool-contracts", "pgrep-wait-loop-self-match",
+                 "stage-complex-remote-payloads", "fix-precondition-once-2026-08-22",
+                 "monitor-tool-for-background-polling", "batch-related-work-first"):
+        assert detectors.DETECTORS[slug].version == 3
+
+
+@pytest.mark.parametrize("slug", ["fix-precondition-once-2026-08-22", "monitor-tool-for-background-polling",
+                                 "batch-related-work-first"])
+def test_low_precision_detectors_are_judged(tmp_path, slug):
+    detector = detectors.DETECTORS[slug]
+    assert detector.kind == "judged" and detector.version == 3
+    assert detector.fn is detectors.judged
+    assert not detector.fn(trace(tmp_path, [("Bash", {"command": "until test -f /tmp/done; do sleep 1; done"}, None)]))
 
 
 @pytest.mark.parametrize("before,after,expected", [(0, 0, "no signal"), (4, 5, "insufficient data"),
