@@ -97,6 +97,7 @@ def run_effect(args) -> int:
     rules = Path(args.rules_dir)
     ledger_path = rules / "ledger.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    detectors.migrate_ledger(ledger)
     today = date.today()
     promoted = [r for r in ledger.values() if r.get("state") == "promoted" and r.get("promoted_date")]
     earliest = min((date.fromisoformat(r["promoted_date"]) - timedelta(days=28) for r in promoted), default=today)
@@ -152,6 +153,7 @@ def precision(args) -> int:
     rules = Path(args.rules_dir)
     ledger_path = rules / "ledger.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    detectors.migrate_ledger(ledger)
     if args.slug not in ledger:
         raise SystemExit(f"unknown ledger rule: {args.slug}")
     rows = [json.loads(line) for line in Path(args.labeled).read_text().splitlines() if line.strip()]
@@ -161,6 +163,16 @@ def precision(args) -> int:
     ledger[args.slug]["precision"] = round(value, 4)
     atomic_json(ledger_path, ledger)
     print(f"precision: {args.slug} {value:.4f} ({len(rows)} labels)")
+    return 0
+
+
+def migrate(args) -> int:
+    ledger_path = Path(args.rules_dir) / "ledger.json"
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    changed = detectors.migrate_ledger(ledger)
+    if changed:
+        atomic_json(ledger_path, ledger)
+    print(f"detector-migrate: {len(changed)} changed")
     return 0
 
 
@@ -178,12 +190,14 @@ def main(argv=None) -> int:
     precision_p = sub.add_parser("detector-precision")
     precision_p.add_argument("slug")
     precision_p.add_argument("--labeled", required=True)
-    for parser in (effect, sample_p, precision_p):
+    migrate_p = sub.add_parser("detector-migrate")
+    for parser in (effect, sample_p, precision_p, migrate_p):
         parser.add_argument("--rules-dir", default=str(DEFAULT_RULES))
     for parser in (effect, sample_p):
         parser.add_argument("--root", action="append", type=Path)
     args = ap.parse_args(argv)
-    return {"effect": run_effect, "detector-sample": sample, "detector-precision": precision}[args.command](args)
+    return {"effect": run_effect, "detector-sample": sample, "detector-precision": precision,
+            "detector-migrate": migrate}[args.command](args)
 
 
 if __name__ == "__main__":

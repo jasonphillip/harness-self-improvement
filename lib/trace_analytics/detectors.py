@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -21,6 +22,7 @@ class Call:
     ts: str
     model: str = ""
     error: str = ""
+    output: str = ""
 
 
 @dataclass
@@ -50,6 +52,7 @@ class Hit:
 class Detector:
     kind: str
     fn: Callable[[SessionTrace], list[Hit]]
+    version: int = 1
 
 
 def parse_trace(path: Path) -> SessionTrace:
@@ -93,8 +96,12 @@ def parse_trace(path: Path) -> SessionTrace:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         result = True
                         call = by_id.get(str(block.get("tool_use_id")))
-                        if call is not None and block.get("is_error"):
-                            call.error = _prompt_text(block.get("content")) if isinstance(block.get("content"), list) else str(block.get("content") or "")
+                        if call is not None:
+                            value = _prompt_text(block.get("content")) if isinstance(block.get("content"), list) else str(block.get("content") or "")
+                            if block.get("is_error"):
+                                call.error = value
+                            else:
+                                call.output = value
                 if not result and not row.get("isMeta") and not row.get("isSidechain"):
                     prompt = classify_user_text(_prompt_text(content))
                     if prompt:
@@ -109,7 +116,8 @@ def _hit(s: SessionTrace, evidence: str, call: Call | None = None) -> Hit:
 
 
 def _error_kind(error: str) -> str:
-    error = re.sub(r"\b[0-9a-f]{8,}\b", "<id>", error.lower())
+    error = re.sub(r"(?:/[\w.\-]+)+", "<path>", error.lower())
+    error = re.sub(r"\b[0-9a-f]{8,}\b", "<id>", error)
     error = re.sub(r"\d+", "#", error)
     return re.sub(r"\s+", " ", error).strip()[:160]
 
@@ -117,12 +125,18 @@ def _error_kind(error: str) -> str:
 def reuse_contracts(s: SessionTrace) -> list[Hit]:
     """Rule: Reuse tool constraints already hit in this session: read before edit, keep version
     tokens, use approved output paths, stop processes by exact PID or service.
-    Signature: >=2 errors of the same normalized text and tool name in one session.
+    Signature: >=2 errors of the same recognized tool-contract class in one session.
     """
     groups = defaultdict(list)
     for call in s.calls:
-        if call.error:
-            groups[(call.name, _error_kind(call.error))].append(call)
+        error = call.error.lower()
+        if re.search(r"\b(?:assertionerror|traceback)\b", error):
+            continue
+        if call.name.lower() == "bash" and re.match(r"\s*(?:grep|test|diff)\b", str(call.args.get("command") or "")) and re.search(r"(?:exit(?:ed)?|code|status|non.zero).*\b[1-9]\b", error):
+            continue
+        match = re.search(r"must\s+read\s+first|file has not been read|version[ -]?token\s+mismatch|approved output path|exact pid|service", error)
+        if match:
+            groups[(call.name, match.group().replace("-", " "))].append(call)
     return [_hit(s, f"{name}: repeated error x{len(calls)}: {kind}", calls[-1])
             for (name, kind), calls in groups.items() if len(calls) >= 2]
 
@@ -134,34 +148,62 @@ def pgrep_self_match(s: SessionTrace) -> list[Hit]:
     """
     out = []
     for call in s.calls:
-        cmd = str(call.args.get("command") or "") if call.name.lower() == "bash" else ""
+        cmd = _executable_shell(str(call.args.get("command") or "")) if call.name.lower() == "bash" else ""
         for match in re.finditer(r"\b(?:pgrep|pkill)\s+-f\s+(?:['\"]([^'\"]+)['\"]|(\S+))", cmd):
             pattern = (match.group(1) or match.group(2)).rstrip(";|&")
-            if len(pattern) >= 3 and pattern in cmd[:match.start()] + cmd[match.end():]:
+            start = cmd.rfind("\n", 0, match.start()) + 1
+            end = cmd.find("\n", match.end())
+            line = cmd[start:end if end >= 0 else len(cmd)]
+            if len(pattern) >= 3 and "[" not in pattern and "^" != pattern[:1] and pattern in line.replace(match.group(), "", 1):
                 out.append(_hit(s, "pgrep/pkill -f pattern repeated in command", call))
                 break
     return out
 
 
+def _executable_shell(cmd: str) -> str:
+    """Keep command lines; discard heredoc bodies and obvious file writes."""
+    lines = cmd.splitlines()
+    out = []
+    delimiter = None
+    for line in lines:
+        if delimiter is not None:
+            if line.strip() == delimiter:
+                delimiter = None
+            continue
+        marker = re.search(r"<<-?\s*['\"]?([A-Za-z_][\w]*)['\"]?", line)
+        if marker:
+            delimiter = marker.group(1)
+        if re.match(r"\s*(?:printf|echo|cat)\b.*\s>\s*\S+", line):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _poll_target(cmd: str) -> str:
-    m = re.search(r"\b(?:tail\s+(?:-\w+\s+)*|sleep\s+\d+(?:\.\d+)?\s*(?:;|&&)\s*tail\s+)(\S+)", cmd)
-    return m.group(1) if m else ("sleep" if re.search(r"\bsleep\s+\d", cmd) else "")
+    m = re.search(r"(?:^|[;&]\s*)(?:tail|cat|ls)\s+(?:-\w+\s+)*(\S+)", cmd)
+    return m.group(1) if m else ("sleep" if re.search(r"(?:^|[;&]\s*)sleep\s+\d", cmd) else "")
 
 
 def monitor_polling(s: SessionTrace) -> list[Hit]:
     """Rule: Register one bounded monitor for background work and avoid repeated shell polling loops.
     Signature: >=3 consecutive Bash sleep/tail calls on one target, or while/sleep file polling.
     """
-    run: list[Call] = []
+    runs: dict[str, list[Call]] = defaultdict(list)
     out = []
     for call in s.calls:
-        cmd = str(call.args.get("command") or "") if call.name.lower() == "bash" else ""
-        if re.search(r"\bwhile\b[\s\S]*\bsleep\b", cmd) and re.search(r"\b(?:tail|test|\[|stat)\b", cmd):
+        cmd = _executable_shell(str(call.args.get("command") or "")) if call.name.lower() == "bash" else ""
+        if re.match(r"\s*(?:until|while)\b", cmd) and re.search(r"\bsleep\s+\d", cmd) and re.search(r"\b(?:tail|cat|ls|test|stat)\b|\[", cmd):
             out.append(_hit(s, "while/sleep file polling", call))
         target = _poll_target(cmd)
-        run = run + [call] if target and (not run or _poll_target(str(run[-1].args.get("command") or "")) == target) else ([call] if target else [])
-        if len(run) == 3:
-            out.append(_hit(s, f"three consecutive shell polls: {target}", call))
+        if target and not re.match(r"\s*(?:until|while)\b", cmd):
+            try:
+                now = datetime.fromisoformat(call.ts.replace("Z", "+00:00"))
+                runs[target] = [prior for prior in runs[target] if 0 <= (now - datetime.fromisoformat(prior.ts.replace("Z", "+00:00"))).total_seconds() <= 600]
+            except ValueError:
+                runs[target] = []
+            runs[target].append(call)
+            if len(runs[target]) == 3:
+                out.append(_hit(s, f"three shell polls: {target}", call))
     return out
 
 
@@ -183,8 +225,17 @@ def batch_reads(s: SessionTrace) -> list[Hit]:
         else:
             messages.append((call.assistant_id, [call]))
     run = 0
+    previous = None
     for _, calls in messages:
-        run = run + 1 if len(calls) == 1 and _read_only(calls[0]) else 0
+        independent = len(calls) == 1 and _read_only(calls[0])
+        if independent and previous and previous.output:
+            inputs = json.dumps(calls[0].args, sort_keys=True)
+            paths = re.findall(r"(?:/[\w.\-]+)+", previous.output)
+            words = re.findall(r"\b[A-Za-z_][\w.-]{3,}\b", re.sub(r"(?:/[\w.\-]+)+", " ", previous.output))
+            tokens = paths + words
+            independent = not any(token in inputs for token in tokens)
+        run = run + 1 if independent else 0
+        previous = calls[0] if len(calls) == 1 else None
         if run == 4:
             return [_hit(s, "four one-read assistant messages", calls[0])]
     return []
@@ -200,15 +251,16 @@ def fix_precondition(s: SessionTrace) -> list[Hit]:
     for i, call in enumerate(s.calls):
         if not call.error:
             continue
+        if re.search(r"permission denied|access denied|operation not permitted|eacces|eperm", call.error, re.I):
+            continue
         kind = _error_kind(call.error)
         target = str(call.args.get("file_path") or call.args.get("path") or call.args.get("command") or "")
         if kind in seen:
             prior_i, prior_target = seen[kind]
             between = s.calls[prior_i + 1:i]
-            if target != prior_target and not any(x.name in {"Bash", "Write", "Edit"} and not x.error for x in between):
+            if i - prior_i <= 10 and target != prior_target and not any(x.name in {"Bash", "Write", "Edit"} and not x.error for x in between):
                 return [_hit(s, f"same error on distinct targets: {kind}", call)]
-        else:
-            seen[kind] = (i, target)
+        seen[kind] = (i, target)
     return []
 
 
@@ -217,9 +269,14 @@ def remote_payload(s: SessionTrace) -> list[Hit]:
     then verify the result on the remote host.
     Signature: an ssh/scp command carries an inline script or payload longer than 10 lines.
     """
-    return [_hit(s, "ssh carries >10-line inline payload", c) for c in s.calls
-            if c.name.lower() == "bash" and re.search(r"\b(?:ssh|scp)\b", str(c.args.get("command") or ""))
-            and str(c.args.get("command") or "").count("\n") > 10]
+    out = []
+    for c in s.calls:
+        cmd = str(c.args.get("command") or "")
+        if c.name.lower() != "bash" or not re.match(r"\s*(?:timeout\s+\d+(?:\.\d+)?\s+)?ssh\s+", cmd):
+            continue
+        if ("<<" in cmd or re.search(r"ssh\s+\S+\s+['\"]", cmd)) and cmd.count("\n") > 10:
+            out.append(_hit(s, "ssh carries >10-line inline payload", c))
+    return out
 
 
 def long_job(s: SessionTrace) -> list[Hit]:
@@ -245,15 +302,33 @@ def judged(_s: SessionTrace) -> list[Hit]:
 
 
 DETECTORS: dict[str, Detector] = {
-    "reuse-learned-tool-contracts": Detector("signature", reuse_contracts),
-    "pgrep-wait-loop-self-match": Detector("signature", pgrep_self_match),
-    "monitor-tool-for-background-polling": Detector("signature", monitor_polling),
-    "batch-related-work-first": Detector("signature", batch_reads),
-    "fix-precondition-once-2026-08-22": Detector("signature", fix_precondition),
-    "stage-complex-remote-payloads": Detector("signature", remote_payload),
-    "long-running-jobs-survive-disconnect": Detector("signature", long_job),
+    "reuse-learned-tool-contracts": Detector("signature", reuse_contracts, 2),
+    "pgrep-wait-loop-self-match": Detector("signature", pgrep_self_match, 2),
+    "monitor-tool-for-background-polling": Detector("signature", monitor_polling, 2),
+    "batch-related-work-first": Detector("signature", batch_reads, 2),
+    "fix-precondition-once-2026-08-22": Detector("signature", fix_precondition, 2),
+    "stage-complex-remote-payloads": Detector("signature", remote_payload, 2),
+    "long-running-jobs-survive-disconnect": Detector("judged", judged, 2),
     "report-outcomes-before-machinery": Detector("judged", judged),
     "freeze-requested-delta": Detector("judged", judged),
     "canonical-path-staged-remote-edits": Detector("judged", judged),
     "benchmark-sanity-invariants": Detector("judged", judged),
 }
+
+
+def migrate_ledger(ledger: dict) -> set[str]:
+    """Invalidate measurements made with an older detector implementation."""
+    changed = set()
+    for slug, row in ledger.items():
+        detector = DETECTORS.get(slug)
+        if not detector:
+            continue
+        if row.get("detector_version", 1) != detector.version:
+            row["detector_version"] = detector.version
+            row["precision"] = None
+            row["effect"] = None
+            changed.add(slug)
+        elif "detector_version" not in row:
+            row["detector_version"] = detector.version
+            changed.add(slug)
+    return changed
