@@ -50,25 +50,28 @@ fallback (the triage report says so explicitly when that happens). See `lib/trac
 module docstring and `docs/trace-analytics.md`, "Local-model CoT analytics — policy + mechanics".
 
 Lessons apply automatically after the report and CHANGELOG entry. An apply failure prints an error but preserves triage success.
-The prompt includes existing lesson slugs and titles, bounded to 4,000 characters. Repeated lessons must reuse their slug.
+The prompt includes existing lesson slugs and titles. Cite an existing slug only for the same failure; otherwise create one.
 The report allows up to five `## AUTO-APPLY-SAFE` items. Put metadata directly below each heading:
 
 ```text
 ### Check before retrying (slug: check-before-retrying)
 meta: confidence=high; sessions=3; scope=universal; paths=-; rule=Check the error before retrying a failed command.
+Sessions: abcdef12, 1234abcd, deadbeef
 ```
 
-High confidence requires the same behavioral failure in at least three distinct batch sessions, with a habit as the fix.
+High confidence requires the same behavioral failure in at least three distinct batch sessions, with a habit as the fix. Each lesson block lists those session IDs; the apply script downgrades high to medium when it finds fewer than three distinct IDs.
 Medium requires two sessions; low means one session or a guess. Rules are imperative sentences of at most 30 words, without markdown.
 Use `universal` for any project, `paths` with comma-separated file globs, or `reference` for background.
 
 `apply_lessons.py` skips low confidence and never overwrites an existing lesson page.
 Reports without metadata become medium-confidence reference pages. Each report filename counts once per slug in the ledger.
-The ledger retains the highest confidence. A nonempty rule promotes at high confidence or after two reports at medium confidence.
+The ledger retains the highest confidence. A nonempty rule becomes eligible at high confidence or after two reports at medium confidence.
 Reference entries never promote. Rule text becomes one line, loses leading markdown markers and backticks, and stops at 240 characters.
 Rules rebuild from the ledger; `paths` rules carry YAML frontmatter. The universal cap defaults to 12.
-Eviction removes the lowest `seen`, then oldest `last_seen`; exact ties use slug order.
-Evicted rows persist and need a new report before promotion. Dates record the application day.
+`seen` remains for compatibility; `cited` is its synchronized alias. Both count distinct reports citing a slug, not recurrence.
+Existing promoted universal rules keep their slots. Eligible rules wait in `rules/pending.md` when the cap is full.
+An incoming rule can replace a promoted rule only when its effect verdict is `not helping`, before_hits is at least 5, detector precision is at least 0.7, and promoted_date is at least 28 days old.
+The ledger stores `state`, first `promoted_date`, and nullable `detector`, `precision`, and `effect` fields. WP1b fills the effect fields and writes model_mix to effect.md.
 Only changed content is written. `--dry-run` predicts changes without writing.
 
 `## NEEDS-OWNER` contains only spend, publish, physical or hardware risk, permission or autonomy-mode changes.
@@ -95,7 +98,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/apply_lessons.py --rules-dir /path/to/rules 
 
 `--wiki` defaults to `~/trace-wiki`. Rules and decisions default beneath that wiki.
 Set `TRACE_TRIAGE_WIKI` to redirect all shell outputs when testing.
-The final `applied:` line reports lesson writes, newly seen slug/report pairs, total promoted rows, evictions, low skips, and queued decisions.
+The final `applied:` line reports lesson writes, new citations, promoted, pending, evictable, evicted, downgraded-confidence, low skips, and queued decisions.
 
 `bin/trace-triage` is the shim (`~/bin/trace-triage` symlink; same pattern as `bin/trace-analytics`
 and `bin/corpus`) — resolves the skills repo from its own real path and runs

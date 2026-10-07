@@ -262,8 +262,8 @@ with a habit as the fix. medium = 2 sessions. low = 1 session or a guess. sessio
 universal = applies in any project; paths = applies only when matching files are read (supply
 globs); reference = useful background, not a rule. Use paths=- when no globs apply.
 rule = one imperative sentence, 30 words or fewer, no markdown.
-REUSE an existing slug from the list below when a cluster repeats that lesson. Reuse signals
-recurrence; never invent a new slug for the same lesson.
+Cite an existing slug only when the failure is the same failure. Otherwise create a new slug.
+In each AUTO-APPLY-SAFE block, list the distinct session IDs as `Sessions: id1, id2, id3`.
 
 ## NEEDS-OWNER
 Only spend, publish, physical or hardware risk, permission or autonomy-mode changes. Use plain
