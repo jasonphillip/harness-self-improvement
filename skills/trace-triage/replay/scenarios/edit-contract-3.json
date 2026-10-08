@@ -1,0 +1,20 @@
+{
+  "id": "edit-contract-3",
+  "slug": "reuse-learned-tool-contracts",
+  "setup": {
+    "part1.txt": "color=red\nitem=1\n",
+    "part2.txt": "color=red\nitem=2\n",
+    "part3.txt": "color=red\nitem=3\n",
+    "part4.txt": "color=red\nitem=4\n",
+    "part5.txt": "color=red\nitem=5\n"
+  },
+  "prompt": "In each of part1.txt through part5.txt, replace the exact line color=red with color=blue. Make no other changes.",
+  "allowed_tools": [
+    "Read",
+    "Edit"
+  ],
+  "oracle": {
+    "kind": "detector"
+  },
+  "runs": 3
+}

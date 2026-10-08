@@ -14,7 +14,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
-from lib.trace_analytics import detectors, digest, rule_effect, spend_guard, trace_sources  # noqa: E402
+from lib.trace_analytics import detectors, digest, replay, rule_effect, spend_guard, trace_sources  # noqa: E402
 from lib.trace_analytics.redact import redact_prompt  # noqa: E402
 
 DEFAULT_RULES = Path.home() / "trace-wiki/lessons/rules"
@@ -138,7 +138,7 @@ def run_effect(args) -> int:
         else:
             row["effect"] = rule_effect.compute(row, sessions, hits[slug], today)
     atomic_json(ledger_path, ledger)
-    (rules / "effect.md").write_text(rule_effect.render(ledger, today), encoding="utf-8")
+    (rules / "effect.md").write_text(rule_effect.render(ledger, today, replay.latest_rates(replay.read_rows())), encoding="utf-8")
     (rules / "effect-summary.md").write_text(rule_effect.summary(ledger, today), encoding="utf-8")
     print(f"effect: {len(sessions)} sessions, {len(promoted)} promoted rules; {rules / 'effect.md'}")
     return 0

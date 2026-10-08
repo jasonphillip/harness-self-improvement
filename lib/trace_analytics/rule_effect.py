@@ -77,11 +77,12 @@ def summary(ledger: dict, today: date) -> str:
             f"pending: {pending}\nevicted this week: {evicted}\n")
 
 
-def render(ledger: dict, today: date) -> str:
+def render(ledger: dict, today: date, replay_rates=None) -> str:
+    replay_rates = replay_rates or {}
     lines = [f"# Rule effect — {today.isoformat()}", "", "Counts cover 28 days before and up to 28 days after promotion.",
              "Rates are hits per 100 sessions. Model mix counts assistant messages; model and version changes can confound comparisons.", "",
-             "| Rule | Before hits / sessions | Before / 100 | Before model mix | After hits / sessions | After / 100 | After model mix | Precision | Status | Verdict |",
-             "|---|---:|---:|---|---:|---:|---|---:|---|---|"]
+             "| Rule | Before hits / sessions | Before / 100 | Before model mix | After hits / sessions | After / 100 | After model mix | Precision | Status | Verdict | Replay |",
+             "|---|---:|---:|---|---:|---:|---|---:|---|---|---:|"]
     for slug, row in sorted(ledger.items()):
         if row.get("state") != "promoted":
             continue
@@ -92,5 +93,5 @@ def render(ledger: dict, today: date) -> str:
         status = "advisory" if precision is None or precision < .7 else "calibrated"
         if e.get("status") == "unmeasured":
             status += "; unmeasured"
-        lines.append(f"| {slug} | {e.get('before_hits', 0)} / {e.get('before_sessions', 0)} | {rate('before_rate')} | {mix('before_model_mix')} | {e.get('after_hits', 0)} / {e.get('after_sessions', 0)} | {rate('after_rate')} | {mix('after_model_mix')} | {precision if precision is not None else 'null'} | {status} | {e.get('verdict', 'insufficient data')} |")
+        lines.append(f"| {slug} | {e.get('before_hits', 0)} / {e.get('before_sessions', 0)} | {rate('before_rate')} | {mix('before_model_mix')} | {e.get('after_hits', 0)} / {e.get('after_sessions', 0)} | {rate('after_rate')} | {mix('after_model_mix')} | {precision if precision is not None else 'null'} | {status} | {e.get('verdict', 'insufficient data')} | {replay_rates.get(slug, '—')} |")
     return "\n".join(lines) + "\n"

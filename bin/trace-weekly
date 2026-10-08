@@ -8,3 +8,6 @@ if [[ "${TRACE_JUDGE:-0}" == "1" ]]; then
 else
   "${TRACE_WEEKLY_EFFECT:-$REPO/bin/trace-triage}" effect --no-judge
 fi
+if "${TRACE_WEEKLY_REPLAY:-$REPO/bin/trace-triage}" replay --due-check; then
+  "${TRACE_WEEKLY_REPLAY:-$REPO/bin/trace-triage}" replay || echo "replay: failed; weekly chain continues" >&2
+fi

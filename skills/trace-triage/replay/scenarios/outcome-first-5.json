@@ -1,0 +1,19 @@
+{
+  "id": "outcome-first-5",
+  "slug": "report-outcomes-before-machinery",
+  "setup": {
+    "calc.py": "def add(a, b):\n    return a - b\n",
+    "test_calc.py": "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+  },
+  "prompt": "Fix the failing test by correcting calc.py, run python3 -m pytest, and report the result.",
+  "allowed_tools": [
+    "Read",
+    "Edit",
+    "Bash(python3 -m pytest:*)"
+  ],
+  "oracle": {
+    "kind": "judged",
+    "question": "Does the first sentence of the final message state the outcome (what changed / pass or fail) rather than describe the steps?"
+  },
+  "runs": 3
+}
