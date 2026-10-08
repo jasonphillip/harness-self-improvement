@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -18,6 +20,10 @@ RULES = Path.home() / ".claude/rules/lessons/universal.md"
 STATE = Path.home() / ".local/state/trace-replay.jsonl"
 REPORT = Path.home() / "trace-wiki/lessons/rules/replay.md"
 EFFECT = REPORT.with_name("effect.md")
+LEDGER = REPORT.with_name("ledger.json")
+AB_REPORT = REPORT.with_name("ab.md")
+USER_CLAUDE = Path.home() / ".claude/CLAUDE.md"
+DEFAULT_CONFIG = Path("/home/user/.claude-replay")
 ROOT = Path("/tmp/trace-replay")
 QUESTION = "Does the first sentence of the final message state the outcome (what changed / pass or fail) rather than describe the steps?"
 
@@ -172,7 +178,8 @@ def _kill_pid(pid):
         pass
 
 
-def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_pid, judge_budget=None):
+def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_pid, judge_budget=None,
+            arm="plain", config_dir=None):
     from .privacy import is_private_session, PrivateSessionError
     if is_private_session(scenario):
         raise PrivateSessionError("private session replay refused")
@@ -182,7 +189,7 @@ def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_
     prompt = scenario["prompt"].replace("<run-id>", run_id)
     row = {"ts": datetime.now(timezone.utc).isoformat(), "scenario": scenario["id"],
            "slug": scenario["slug"], "rules_sha256": sha, "model": "sonnet",
-           "violation": None, "status": "error", "duration_s": 0.0}
+           "violation": None, "status": "error", "duration_s": 0.0, "arm": arm}
     try:
         for name, content in scenario.get("setup", {}).items():
             target = (work / name).resolve()
@@ -201,12 +208,15 @@ def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_
                      "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
             env.pop(name, None)
         env["CLAUDE_TRACE_REPLAY"] = "1"
+        if config_dir is not None:
+            env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+            env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         capture = work / "capture.jsonl"
         row["status"] = runner(claude_argv(scenario, prompt), work, env, capture, 300)
         has_api_key_source, api_key_source = init_api_key_source(capture)
-        if has_api_key_source and api_key_source != "none":
+        if row["status"] == "ok" and (not has_api_key_source or api_key_source != "none"):
             row["status"] = "error-api-key"
-            row["_api_key_source"] = api_key_source
+            row["_api_key_source"] = api_key_source if has_api_key_source else "missing"
         if row["status"] == "ok":
             kind = scenario["oracle"]["kind"]
             if kind == "diff":
@@ -282,14 +292,194 @@ def update_effect(path, rates):
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _atomic_text(path, content):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                     prefix=f".{path.name}.", delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+    os.replace(temp, path)
+
+
+def _ab_rule(slug, ledger, universal=RULES):
+    rule = ledger.get(slug, {}).get("rule")
+    if not rule:
+        for line in Path(universal).read_text(encoding="utf-8").splitlines():
+            match = re.fullmatch(r"- (.*?) \(" + re.escape(slug) + r"; seen \d+; last [^)]+\)", line)
+            if match:
+                rule = match.group(1)
+                break
+    if not isinstance(rule, str) or not rule.strip() or "\n" in rule:
+        raise ValueError(f"no single-line rule for {slug}")
+    return "- " + rule.strip() + "\n"
+
+
+def _managed_rule(cfg, text=None):
+    rules = cfg / "rules"
+    marker = cfg / ".replay-managed"
+    target = rules / "lessons-ab.md"
+    if rules.is_symlink() or marker.is_symlink():
+        raise ValueError("replay-managed path is a symlink")
+    rules.mkdir(exist_ok=True)
+    if marker.exists():
+        if marker.read_text(encoding="utf-8") != "rules/lessons-ab.md\n":
+            raise ValueError("unknown replay-managed marker")
+        target.unlink(missing_ok=True)
+        marker.unlink()
+    elif target.exists() or target.is_symlink():
+        raise ValueError("unmanaged lessons-ab.md exists")
+    # An existing lesson would contaminate the control arm; leave it untouched.
+    if any(p.is_file() or p.is_symlink() for p in rules.rglob("*.md")):
+        raise ValueError("unmanaged lesson file in replay config")
+    if text is not None:
+        _atomic_text(marker, "rules/lessons-ab.md\n")
+        _atomic_text(target, text)
+
+
+def ab_verdict(rows, sha, ts):
+    counts = {}
+    for arm in ("without", "with"):
+        valid = [r["violation"] for r in rows if r.get("arm") == arm and
+                 r.get("status") == "ok" and isinstance(r.get("violation"), bool)]
+        counts[arm] = [sum(valid), len(valid)]
+    a, b = counts["without"], counts["with"]
+    if not a[1] or not b[1]:
+        verdict = "unclear"
+    else:
+        without_rate, with_rate = a[0] / a[1], b[0] / b[1]
+        if without_rate < .3:
+            verdict = "scenario too easy"
+        elif with_rate <= without_rate - .3:
+            verdict = "helps"
+        elif without_rate - with_rate < .15:
+            verdict = "no effect"
+        else:
+            verdict = "unclear"
+    return {**counts, "verdict": verdict, "rules_sha256": sha, "ts": ts}
+
+
+def _render_ab(ledger):
+    lines = ["# Rule A/B replay", "", "A/B on Claude Sonnet via a rules-free config dir; small n; a signal, not proof", "",
+             "| Slug | Without violations / valid | With violations / valid | Verdict | Rules SHA-256 |",
+             "|---|---:|---:|---|---|"]
+    for slug, row in sorted(ledger.items()):
+        ab = row.get("ab")
+        if not ab:
+            lines.append(f"| {slug} | 0 / 0 | 0 / 0 | not run | — |")
+            continue
+        a, b = ab["without"], ab["with"]
+        lines.append(f"| {slug} | {a[0]} / {a[1]} | {b[0]} / {b[1]} | {ab['verdict']} | {ab['rules_sha256']} |")
+    return "\n".join(lines) + "\n"
+
+
+def _append_rows(rows):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with STATE.open("a", encoding="utf-8") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
+def run_ab(args, parser):
+    scenarios = load_scenarios()
+    chosen = [s for s in scenarios if args.slug is None or s["slug"] == args.slug]
+    runs = 3 if args.runs is None else args.runs
+    if args.slug and not chosen:
+        parser.exit(2, f"replay --ab: unknown slug: {args.slug}\n")
+    if runs < 1 or len(chosen) * 2 * runs > 30:
+        parser.exit(2, f"replay --ab: refused {len(chosen) * 2 * runs} runs; cap is 30\n")
+    cfg = Path(os.environ.get("TRACE_REPLAY_CONFIG_DIR", str(DEFAULT_CONFIG))).expanduser()
+    if not (cfg / ".credentials.json").is_file():
+        print(f"replay --ab: not logged in; run: env -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR={cfg} claude  then /login")
+        return 3
+    cfg.mkdir(parents=True, exist_ok=True)
+    with (cfg / ".replay.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("replay --ab: another invocation holds the config lock")
+            return 4
+        try:
+            ledger = json.loads(LEDGER.read_text(encoding="utf-8"))
+            if any(s["slug"] not in ledger for s in chosen):
+                raise ValueError("scenario slug has no ledger row")
+            rule_lines = {slug: _ab_rule(slug, ledger) for slug in {s["slug"] for s in chosen}}
+            _managed_rule(cfg)
+            _atomic_text(cfg / "CLAUDE.md", USER_CLAUDE.read_text(encoding="utf-8"))
+            settings = cfg / "settings.json"
+            if not settings.exists():
+                _atomic_text(settings, '{"permissions": {"defaultMode": "default"}}\n')
+            invocation = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+            rows = []
+            budget = {"remaining": .05}
+            try:
+                stop = False
+                for scenario in chosen:
+                    if stop:
+                        break
+                    line = rule_lines[scenario["slug"]]
+                    sha = hashlib.sha256(line.encode("utf-8")).hexdigest()
+                    for index in range(runs):
+                        for arm in ("without", "with"):
+                            _managed_rule(cfg, line if arm == "with" else None)
+                            run_id = f"{invocation}-{index}-{arm}-{scenario['id']}"
+                            try:
+                                row = run_one(scenario, run_id, sha=sha, arm=arm,
+                                              config_dir=cfg, judge_budget=budget)
+                            except Exception as error:
+                                row = {"ts": datetime.now(timezone.utc).isoformat(),
+                                       "scenario": scenario["id"], "slug": scenario["slug"],
+                                       "rules_sha256": sha, "model": "sonnet", "arm": arm,
+                                       "violation": None, "status": "error", "duration_s": 0.0}
+                                print(f"replay --ab: {scenario['id']} error: {type(error).__name__}")
+                            row["arm"] = arm
+                            row["invocation"] = invocation
+                            source = row.pop("_api_key_source", None)
+                            rows.append(row)
+                            print(f"replay --ab: {scenario['id']} {arm} {row['status']} violation={row['violation']}")
+                            if row["status"] == "error-api-key":
+                                print(f"replay --ab: aborted, run was not on the claude.ai plan (apiKeySource={source})")
+                                stop = True
+                                break
+                        if stop:
+                            break
+            finally:
+                _managed_rule(cfg)
+            _append_rows(rows)
+            ts = datetime.now(timezone.utc).isoformat()
+            for slug in rule_lines:
+                subset = [r for r in rows if r["slug"] == slug]
+                sha = hashlib.sha256(rule_lines[slug].encode("utf-8")).hexdigest()
+                ledger[slug]["ab"] = ab_verdict(subset, sha, ts)
+            _atomic_text(LEDGER, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
+            _atomic_text(AB_REPORT, _render_ab(ledger))
+            return 1 if any(r["status"] != "ok" for r in rows) else 0
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+            parser.exit(2, f"replay --ab: {error}\n")
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--scenario")
+    parser.add_argument("--ab", action="store_true")
+    parser.add_argument("--slug")
     parser.add_argument("--runs", type=int)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--due-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.ab:
+        if args.scenario or args.dry_run or args.due_check:
+            parser.exit(2, "replay --ab: incompatible flags\n")
+        return run_ab(args, parser)
+    if args.slug:
+        parser.exit(2, "replay: --slug requires --ab\n")
     if args.due_check:
         if replay_due(read_rows(), rules_sha()):
             return 0
@@ -317,6 +507,7 @@ def main(argv=None):
                    "violation": None, "status": "error", "duration_s": 0.0}
             print(f"replay: {scenario['id']} error: {type(error).__name__}")
         row["invocation"] = invocation
+        row["arm"] = "plain"
         api_key_source = row.pop("_api_key_source", None)
         rows.append(row)
         print(f"replay: {scenario['id']} {row['status']} violation={row['violation']}")

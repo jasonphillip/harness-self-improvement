@@ -2,11 +2,137 @@
 import json
 import os
 import subprocess
+import fcntl
 from pathlib import Path
 
 import pytest
 
 from lib.trace_analytics import replay
+
+
+def ab_fixture(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / ".credentials.json").touch()
+    source = tmp_path / "source.md"
+    source.write_text("global one\n")
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(json.dumps({"slug": {"rule": "Do the rule.", "other": 7}}))
+    monkeypatch.setattr(replay, "USER_CLAUDE", source)
+    monkeypatch.setattr(replay, "LEDGER", ledger)
+    monkeypatch.setattr(replay, "AB_REPORT", tmp_path / "ab.md")
+    monkeypatch.setattr(replay, "STATE", tmp_path / "state.jsonl")
+    monkeypatch.setenv("TRACE_REPLAY_CONFIG_DIR", str(cfg))
+    scenario = {"id": "one", "slug": "slug", "setup": {}, "prompt": "go",
+                "allowed_tools": [], "oracle": {"kind": "diff", "allowed_lines": {}}}
+    monkeypatch.setattr(replay, "load_scenarios", lambda: [scenario])
+    return cfg, source, ledger
+
+
+def test_ab_interleaves_and_manages_only_owned_rules(tmp_path, monkeypatch):
+    cfg, source, ledger = ab_fixture(tmp_path, monkeypatch)
+    rules = cfg / "rules"
+    rules.mkdir()
+    (rules / "other.txt").write_text("keep")
+    seen = []
+    def fake_run(scenario, run_id, **kwargs):
+        arm = kwargs["arm"]
+        rule = rules / "lessons-ab.md"
+        assert kwargs["config_dir"] == cfg
+        assert (cfg / "CLAUDE.md").read_text() == source.read_text()
+        assert rule.exists() == (arm == "with")
+        if arm == "with":
+            assert rule.read_text() == "- Do the rule.\n"
+        seen.append(arm)
+        return {"status": "ok", "violation": arm == "without", "scenario": "one", "slug": "slug"}
+    monkeypatch.setattr(replay, "run_one", fake_run)
+    assert replay.main(["--ab", "--runs", "3"]) == 0
+    assert seen == ["without", "with"] * 3
+    assert (rules / "other.txt").read_text() == "keep"
+    assert not (rules / "lessons-ab.md").exists()
+    assert not (cfg / ".replay-managed").exists()
+    assert (cfg / "settings.json").read_text() == '{"permissions": {"defaultMode": "default"}}\n'
+    assert json.loads(ledger.read_text())["slug"]["other"] == 7
+    ab = json.loads(ledger.read_text())["slug"]["ab"]
+    assert ab["without"] == [3, 3] and ab["with"] == [0, 3]
+    assert ab["verdict"] == "helps" and len(ab["rules_sha256"]) == 64
+    assert "| slug | 3 / 3 | 0 / 3 | helps |" in replay.AB_REPORT.read_text()
+    assert "small n; a signal, not proof" in replay.AB_REPORT.read_text()
+    assert all(r["arm"] in ("with", "without") for r in map(json.loads, replay.STATE.read_text().splitlines()))
+    source.write_text("global two\n")
+    assert replay.main(["--ab", "--runs", "1"]) == 0
+    assert (cfg / "CLAUDE.md").read_text() == "global two\n"
+
+
+def test_ab_preflight_and_cap(tmp_path, monkeypatch, capsys):
+    cfg, _, _ = ab_fixture(tmp_path, monkeypatch)
+    (cfg / ".credentials.json").unlink()
+    assert replay.main(["--ab", "--runs", "1"]) == 3
+    assert f"CLAUDE_CONFIG_DIR={cfg} claude  then /login" in capsys.readouterr().out
+    assert not (cfg / "CLAUDE.md").exists()
+    (cfg / ".credentials.json").touch()
+    with pytest.raises(SystemExit) as error:
+        replay.main(["--ab", "--runs", "16"])
+    assert error.value.code == 2
+
+
+def test_ab_lock(tmp_path, monkeypatch):
+    cfg, _, _ = ab_fixture(tmp_path, monkeypatch)
+    with (cfg / ".replay.lock").open("w") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert replay.main(["--ab", "--runs", "1"]) == 4
+
+
+def test_ab_leaves_unmanaged_lesson_untouched(tmp_path, monkeypatch):
+    cfg, _, _ = ab_fixture(tmp_path, monkeypatch)
+    rules = cfg / "rules"
+    rules.mkdir()
+    (rules / "personal.md").write_text("private")
+    with pytest.raises(SystemExit) as error:
+        replay.main(["--ab", "--runs", "1"])
+    assert error.value.code == 2
+    assert (rules / "personal.md").read_text() == "private"
+
+
+def test_ab_fallback_rule_line(tmp_path):
+    universal = tmp_path / "universal.md"
+    universal.write_text("- Fallback rule. (slug; seen 2; last 2026-10-08)\n")
+    assert replay._ab_rule("slug", {"slug": {}}, universal) == "- Fallback rule.\n"
+
+
+def test_ab_default_fits_cap():
+    assert len(replay.load_scenarios()) == 5
+    assert len(replay.load_scenarios()) * 2 * 3 == 30
+
+
+@pytest.mark.parametrize("without,with_,verdict", [
+    ([True, True, False], [False, False, False], "helps"),
+    ([True, True, False], [True, True, False], "no effect"),
+    ([False, False, False], [False, False, False], "scenario too easy"),
+    ([True] * 5 + [False] * 5, [True] * 3 + [False] * 7, "unclear"),
+])
+def test_ab_verdict_branches(without, with_, verdict):
+    rows = ([{"arm": "without", "status": "ok", "violation": v} for v in without] +
+            [{"arm": "with", "status": "ok", "violation": v} for v in with_] +
+            [{"arm": "without", "status": "error", "violation": True}])
+    result = replay.ab_verdict(rows, "hash", "now")
+    assert result["verdict"] == verdict
+    assert result["without"] == [sum(without), len(without)]
+    assert result["with"] == [sum(with_), len(with_)]
+
+
+def test_ab_run_environment_and_api_key_guard(tmp_path, monkeypatch):
+    cfg, _, _ = ab_fixture(tmp_path, monkeypatch)
+    scenario = replay.load_scenarios()[0]
+    def runner(argv, cwd, env, capture, timeout):
+        assert env["CLAUDE_CONFIG_DIR"] == str(cfg)
+        assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+        assert env["CLAUDE_TRACE_REPLAY"] == "1"
+        assert "ANTHROPIC_API_KEY" not in env
+        Path(capture).write_text('{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY"}\n')
+        return "ok"
+    row = replay.run_one(scenario, "test", tmp_path / "runs", runner=runner, arm="with", config_dir=cfg)
+    assert row["status"] == "error-api-key" and row["arm"] == "with"
 
 
 def test_claude_argv():
