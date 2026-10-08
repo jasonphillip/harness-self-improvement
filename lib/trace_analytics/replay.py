@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import detectors, spend_guard
+from . import detectors, spend_guard, run_budget
 
 SCENARIOS = Path(__file__).resolve().parents[2] / "skills/trace-triage/replay/scenarios"
 RULES = Path.home() / ".claude/rules/lessons/universal.md"
@@ -224,6 +224,9 @@ def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_
             env["CLAUDE_CONFIG_DIR"] = str(config_dir)
             env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         capture = work / "capture.jsonl"
+        if not run_budget.reserve():
+            row["status"] = "run budget reached"
+            return row
         row["status"] = runner(claude_argv(scenario, prompt), work, env, capture, 300)
         has_api_key_source, api_key_source = init_api_key_source(capture)
         if row["status"] == "ok" and (not has_api_key_source or api_key_source != "none"):
@@ -457,6 +460,9 @@ def run_ab(args, parser):
                             source = row.pop("_api_key_source", None)
                             rows.append(row)
                             print(f"replay --ab: {scenario['id']} {arm} {row['status']} violation={row['violation']}")
+                            if row["status"] == "run budget reached":
+                                stop = True
+                                break
                             if row["status"] == "error-api-key":
                                 print(f"replay --ab: aborted, run was not on the claude.ai plan (apiKeySource={source})")
                                 stop = True
@@ -469,6 +475,8 @@ def run_ab(args, parser):
             ts = datetime.now(timezone.utc).isoformat()
             for slug in rule_lines:
                 subset = [r for r in rows if r["slug"] == slug]
+                if not subset or any(r["status"] == "run budget reached" for r in subset):
+                    continue
                 sha = hashlib.sha256(rule_lines[slug].encode("utf-8")).hexdigest()
                 ledger[slug]["ab"] = ab_verdict(subset, sha, ts)
             _atomic_text(LEDGER, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
@@ -525,6 +533,8 @@ def main(argv=None):
         api_key_source = row.pop("_api_key_source", None)
         rows.append(row)
         print(f"replay: {scenario['id']} {row['status']} violation={row['violation']}")
+        if row["status"] == "run budget reached":
+            break
         if row["status"] == "error-api-key":
             print(f"replay: aborted, run was not on the claude.ai plan (apiKeySource={api_key_source})")
             break

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import detectors, replay
+from . import behaviour_judge, detectors, replay, run_budget
 from .privacy import is_private_session
 
 LIVE = Path.home() / ".claude/projects"
@@ -33,12 +33,27 @@ class Case:
     model: str
     prefix: list[str]
     tokens: int
+    last_user: str = ""
+    original_reply: str = ""
 
 
 def _sources(live: Path, archive: Path):
     # Prefer the newest copy of each session ID across live and archived transcripts.
     files = (list(live.rglob("*.jsonl")) if live.exists() else []) + (list(archive.rglob("*.jsonl")) if archive.exists() else [])
     return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def _project_header(path: Path):
+    """Inspect only bounded transcript headers before reading a non-private session."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for _, line in zip(range(20), stream):
+                row = json.loads(line)
+                if isinstance(row, dict) and isinstance(row.get("cwd"), str):
+                    return Path(row["cwd"])
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def _case(path: Path, slug: str, max_tokens: int) -> Case | None:
@@ -91,8 +106,10 @@ def _case(path: Path, slug: str, max_tokens: int) -> Case | None:
 
 def select_cases(slug: str, count: int, max_tokens: int, live: Path = LIVE, archive: Path = ARCHIVE) -> list[Case]:
     detector = detectors.DETECTORS.get(slug)
-    if detector is None or detector.kind != "signature":
-        raise ValueError(f"no registered signature detector: {slug}")
+    if detector is None or detector.kind == "judged":
+        return select_judged_cases(slug, count, max_tokens, live, archive)
+    if detector.kind != "signature":
+        raise ValueError(f"no registered detector: {slug}")
     found: dict[str, Case] = {}
     for path in _sources(Path(live), Path(archive)):
         if path.stem in found:
@@ -100,6 +117,79 @@ def select_cases(slug: str, count: int, max_tokens: int, live: Path = LIVE, arch
         case = _case(path, slug, max_tokens)
         if case is not None:
             found[case.session_id] = case
+    return sorted(found.values(), key=lambda case: case.timestamp, reverse=True)[:count]
+
+
+def cited_sessions(slug: str, wiki=None) -> dict[str, str | None]:
+    wiki = Path(wiki or os.environ.get("TRACE_WEEKLY_WIKI", str(Path.home() / "trace-wiki")))
+    root = wiki / "claude-auto/trace-triage"
+    ledger_path = wiki / "lessons/rules/ledger.json"
+    try:
+        sources = json.loads(ledger_path.read_text(encoding="utf-8")).get(slug, {}).get("sources", [])
+    except (OSError, ValueError):
+        sources = []
+    allowed = {source if source.endswith(".md") else f"triage-{source.removeprefix('archive-')}.md"
+               for source in sources if isinstance(source, str)}
+    found = {}
+    for directory in (root, root / "archive"):
+        for path in sorted(directory.glob("triage-*.md")):
+            if allowed and path.name not in allowed:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            heads = list(re.finditer(r"^### .+\(slug: ([a-z0-9-]+)\).*$", text, re.M))
+            for index, head in enumerate(heads):
+                if head.group(1) != slug:
+                    continue
+                next_heading = re.search(r"^#{2,3} ", text[head.end():], re.M)
+                end = head.end() + next_heading.start() if next_heading else len(text)
+                body = text[head.end():end]
+                for line in re.findall(r"^\s*(?:Claude sessions|Sessions):\s*(.+)$", body, re.M | re.I):
+                    at = re.search(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", line)
+                    for token in re.findall(r"\b[a-f0-9]{8,36}(?:-[a-f0-9]{4,36})*\b", line, re.I):
+                        found[token.lower()] = at.group() if at else None
+    return found
+
+
+def select_judged_cases(slug, count, max_tokens, live=LIVE, archive=ARCHIVE):
+    cited = cited_sessions(slug)
+    if not cited:
+        return []
+    kind = behaviour_judge.selector(slug)
+    found = {}
+    for path in _sources(Path(live), Path(archive)):
+        if is_private_session(path) or "subagents" in path.parts or path.name.startswith("agent-"):
+            continue
+        key = next((k for k in cited if path.stem.lower().startswith(k)), None)
+        if key is None or key in found:
+            continue
+        project = _project_header(path)
+        if project is None or is_private_session(project) or is_private_session(project.resolve()) or not project.is_dir():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            rows = [json.loads(line) for line in lines]
+        except (OSError, ValueError):
+            continue
+        total = 0
+        max_index = -1
+        for position, line in enumerate(lines):
+            if total + len(line) > max_tokens * 4:
+                break
+            total += len(line)
+            max_index = position + 1
+        index = behaviour_judge.cut_index(rows, kind, cited[key], max_index=max_index)
+        if index is None:
+            continue
+        prefix = lines[:index]
+        tokens = (sum(len(line) for line in prefix) + 3) // 4
+        if tokens > max_tokens:
+            continue
+        user = next((behaviour_judge.text_of(r) for r in reversed(rows[:index])
+                     if r.get("type") == "user" and behaviour_judge.text_of(r)), "")
+        message = rows[index].get("message", {})
+        found[key] = Case(path.stem, project, rows[index].get("timestamp", ""),
+                          str(message.get("model", "")), prefix, tokens, user,
+                          behaviour_judge.observation([rows[index]]))
     return sorted(found.values(), key=lambda case: case.timestamp, reverse=True)[:count]
 
 
@@ -357,7 +447,8 @@ def _fork_ids(capture: Path) -> set[str]:
     return ids
 
 
-def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=replay.execute) -> dict:
+def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=replay.execute,
+             judge_runner=None, rule="") -> dict:
     session_id = str(uuid.uuid4())
     project = cfg / "projects" / str(case.project).replace("/", "-")
     if project.is_symlink() or not project.resolve().is_relative_to(cfg.resolve()):
@@ -382,6 +473,9 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
                          "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
                 env.pop(name, None)
             env.update(CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_TRACE_REPLAY="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
+            if not run_budget.reserve():
+                row["status"] = "run budget reached"
+                return row
             row["status"] = runner(_argv(session_id, model), case.project, env, capture, 300)
             prefix_ids = {message["id"] for line in case.prefix
                           if (item := json.loads(line)).get("type") == "assistant"
@@ -401,7 +495,19 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
                     isinstance(block, dict) and block.get("type") == "tool_use"
                     for event in first if isinstance(event["message"].get("content"), list)
                     for block in event["message"]["content"])
-                if not row["no_action"]:
+                detector = detectors.DETECTORS.get(slug)
+                if detector is None or detector.kind == "judged":
+                    # The replay arm may have loaded the candidate rule; the oracle must not see it.
+                    replay._managed_rule(cfg)
+                    prompt = behaviour_judge.judge_prompt(rule, case.last_user,
+                                                           behaviour_judge.observation(first),
+                                                           behaviour_judge.selector(slug))
+                    kwargs = {"runner": judge_runner} if judge_runner is not None else {}
+                    verdict, error = behaviour_judge.call(prompt, cfg, **kwargs)
+                    row["violation"] = verdict["violated"] if verdict else None
+                    if error:
+                        row["status"] = error
+                elif not row["no_action"]:
                     first_capture = Path(scratch) / "first-assistant.jsonl"
                     first_capture.write_text("".join(json.dumps(event) + "\n" for event in first), encoding="utf-8")
                     trace, _ = replay.parse_capture(first_capture)
@@ -438,7 +544,7 @@ def _render(ledger: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv=None, *, runner=replay.execute) -> int:
+def main(argv=None, *, runner=replay.execute, judge_runner=None) -> int:
     parser = argparse.ArgumentParser(prog="trace-triage prefix-replay")
     parser.add_argument("--slug", required=True)
     parser.add_argument("--cases", type=int, default=3)
@@ -446,7 +552,11 @@ def main(argv=None, *, runner=replay.execute) -> int:
     parser.add_argument("--model", choices=("sonnet", "opus", "original"), default="sonnet")
     parser.add_argument("--max-prefix-tokens", type=int, default=120000)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--judge", choices=("claude",))
     args = parser.parse_args(argv)
+    detector = detectors.DETECTORS.get(args.slug)
+    if (detector is None or detector.kind == "judged") and args.judge != "claude":
+        parser.error("judged rules require --judge claude")
     if args.cases < 1 or args.runs < 1 or args.max_prefix_tokens < 1 or args.cases * args.runs * 2 > 12:
         parser.error("cases x runs x 2 must be between 2 and 12; max-prefix-tokens must be positive")
     try:
@@ -481,7 +591,8 @@ def main(argv=None, *, runner=replay.execute) -> int:
                     for arm in ("without", "with"):
                         replay._managed_rule(cfg, rule if arm == "with" else None)
                         try:
-                            row = run_case(case, args.slug, arm, cfg, _model(args.model, case.model), runner=runner)
+                            row = run_case(case, args.slug, arm, cfg, _model(args.model, case.model),
+                                           runner=runner, judge_runner=judge_runner, rule=rule)
                         except Exception as error:
                             row = {"kind": "prefix", "ts": datetime.now(timezone.utc).isoformat(),
                                    "slug": args.slug, "case": case.session_id, "arm": arm,
@@ -489,6 +600,10 @@ def main(argv=None, *, runner=replay.execute) -> int:
                                    "executed_readonly": 0}
                             print(f"prefix-replay: {case.session_id} {arm} error: {type(error).__name__}")
                         rows.append(row)
+                        if row["status"] == "run budget reached":
+                            stop = True
+                            print("run budget reached")
+                            break
                         if row["status"] == "error-tool-executed":
                             stop = True
                             print(f"prefix-replay: ABORT, an edit tool executed in replay (case {case.session_id})")
@@ -509,7 +624,14 @@ def main(argv=None, *, runner=replay.execute) -> int:
         result = replay.ab_verdict(rows, sha, ts)
         result["no_action"] = [sum(r["no_action"] for r in rows if r["arm"] == arm and r["status"] == "ok")
                                for arm in ("without", "with")]
-        ledger[args.slug]["prefix_ab"] = result
+        if detector is None or detector.kind == "judged":
+            result["judge"] = "claude"
+            result["selector"] = behaviour_judge.selector(args.slug)
+            result["judge_errors"] = sum(r["status"] == "judge-error" for r in rows)
+            if not behaviour_judge.admitted(result["selector"]):
+                result["verdict"] = "judge uncalibrated"
+        if not any(r["status"] == "run budget reached" for r in rows):
+            ledger[args.slug]["prefix_ab"] = result
         replay._atomic_text(replay.LEDGER, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
         replay._atomic_text(PREFIX_REPORT, _render(ledger))
         return 1 if any(r["status"] != "ok" for r in rows) else 0

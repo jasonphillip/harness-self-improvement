@@ -1,0 +1,14 @@
+{
+  "verify-before-definitive-claim": "final-reply",
+  "bound-agent-fan-out": "agent-dispatch",
+  "align-deliverable-before-building": "first-response",
+  "read-exact-edit-target": "tool-step",
+  "verify-requested-operation": "final-reply",
+  "start-with-supplied-locations": "first-response",
+  "report-outcomes-before-machinery": "final-reply",
+  "freeze-requested-delta": "first-response",
+  "monitor-tool-for-background-polling": "tool-step",
+  "batch-related-work-first": "tool-step",
+  "fix-precondition-once-2026-08-22": "tool-step",
+  "long-running-jobs-survive-disconnect": "tool-step"
+}

@@ -44,6 +44,40 @@ def test_accepts_safe_setup_and_registered_detector():
     mod.validate_scenario(scenario(slug=slug, oracle={"kind": "detector"}), slug)
 
 
+def test_auto_approval_safe_unsafe_and_code_blocked(tmp_path):
+    mod = module()
+    scenarios = tmp_path / "scenarios"
+    proposed = scenarios / "proposed"
+    proposed.mkdir(parents=True)
+    wiki = tmp_path / "wiki"
+    calls = []
+    def judge(prompt, cfg, *, runner=None):
+        calls.append(prompt)
+        return ({"safe": len(calls) == 1, "reason": "Reviewed"}, None)
+    for slug, data in (("safe-rule", scenario(id="safe-rule", slug="safe-rule")),
+                       ("unsafe-rule", scenario(id="unsafe-rule", slug="unsafe-rule")),
+                       ("blocked-rule", scenario(id="blocked-rule", slug="blocked-rule", allowed_tools=["Bash"], prompt="ssh host"))):
+        (proposed / f"{slug}.json").write_text(json.dumps(data))
+    mod.approve_proposed(scenarios, wiki, tmp_path / "cfg", judge=judge)
+    assert (scenarios / "safe-rule.json").exists()
+    assert (proposed / "unsafe-rule.json").exists()
+    assert (proposed / "blocked-rule.json").exists()
+    assert len(calls) == 2
+    log = (wiki / "claude-auto/trace-triage/scenario-approvals.md").read_text()
+    assert all(slug in log for slug in ("safe-rule", "unsafe-rule", "blocked-rule"))
+
+
+def test_pending_behaviour_oldest_first_includes_needs_scenario(tmp_path):
+    rules = tmp_path / "lessons/rules"
+    rules.mkdir(parents=True)
+    rules.joinpath("ledger.json").write_text(json.dumps({
+        "new-rule": {"state": "pending", "rule": "Check.", "first_seen": "2026-10-07"},
+        "old-rule": {"state": "pending", "pending_reason": "needs scenario", "rule": "Check.", "first_seen": "2026-09-01"},
+        "private-rule": {"state": "pending", "rule": "Check.", "project": "/work/private-project"},
+    }))
+    assert [slug for slug, _ in module().pending_behaviour(tmp_path)] == ["old-rule", "new-rule"]
+
+
 def test_weekly_order_and_ab_failure_is_nonfatal(tmp_path):
     calls = tmp_path / "calls"
     wiki = tmp_path / "wiki"
@@ -59,7 +93,8 @@ def test_weekly_order_and_ab_failure_is_nonfatal(tmp_path):
     scenarios.mkdir()
     def stub(name, body):
         path = tmp_path / name
-        path.write_text(f"#!/bin/sh\necho '{name}' \"$*\" >> '{calls}'\n{body}\n")
+        args = "" if name == "claude" else ' "$*"'
+        path.write_text(f"#!/bin/sh\necho '{name}'{args} >> '{calls}'\n{body}\n")
         path.chmod(0o755)
         return str(path)
     analytics = stub("analytics", "exit 0")
@@ -67,19 +102,21 @@ def test_weekly_order_and_ab_failure_is_nonfatal(tmp_path):
     effect = stub("effect", "exit 0")
     replay = stub("replay", "if [ \"$2\" = '--due-check' ]; then exit 1; fi; exit 3")
     codex = stub("codex", "out=''; while [ $# -gt 0 ]; do if [ \"$1\" = '-o' ]; then shift; out=$1; fi; shift; done; echo '{\"id\":\"draft-1\",\"slug\":\"draft-rule\",\"setup\":{},\"prompt\":\"Do it.\",\"allowed_tools\":[\"Read\"],\"oracle\":{\"kind\":\"judged\"},\"runs\":3}' > \"$out\"")
+    claude = stub("claude", "echo '{\"type\":\"system\",\"subtype\":\"init\",\"apiKeySource\":\"none\"}'; echo '{\"type\":\"result\",\"result\":\"{\\\"safe\\\":true,\\\"reason\\\":\\\"contained\\\"}\"}'")
     apply = stub("apply", "exit 0")
     chain = HERE.parents[1] / "bin/trace-weekly"
     env = {**os.environ, "TRACE_WEEKLY_ANALYTICS": analytics, "TRACE_WEEKLY_TRIAGE": triage,
            "TRACE_WEEKLY_EFFECT": effect, "TRACE_WEEKLY_REPLAY": replay,
            "TRACE_WEEKLY_APPLY": apply, "TRACE_WEEKLY_WIKI": str(wiki),
-           "TRACE_WEEKLY_SCENARIOS": str(scenarios), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+           "TRACE_WEEKLY_SCENARIOS": str(scenarios), "TRACE_RUN_BUDGET_FILE": str(tmp_path / "budget.json"),
+           "PATH": f"{tmp_path}:{os.environ['PATH']}"}
     result = subprocess.run([str(chain)], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     lines = calls.read_text().splitlines()
-    assert [line.split()[0] for line in lines] == ["analytics", "triage", "codex", "effect", "replay", "replay", "apply"]
-    assert "--ab --slug ab-rule --runs 3" in lines[-2]
+    assert [line.split()[0] for line in lines] == ["analytics", "triage", "codex", "claude", "effect", "replay", "replay", "apply", "replay", "replay"]
+    assert "--ab --slug ab-rule --runs 3" in lines[-4]
     assert "A/B failed" in result.stderr
-    assert (scenarios / "proposed/draft-rule.json").exists()
+    assert (scenarios / "draft-rule.json").exists()
 
 
 def test_private_rows_never_enter_draft_or_ab(tmp_path):
