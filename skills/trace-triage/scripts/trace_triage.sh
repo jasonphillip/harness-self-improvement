@@ -133,6 +133,8 @@ for f in "${CANDS[@]}"; do
         SKIPPED_CANDS+=("$f")
         continue
       fi
+      outcome="$(sed -n 's/^outcome: \(completed-verified\|completed-unverified\|claimed-unverified\|reverted\|corrected\|interrupted-only\|unknown\)$/\1/p' "$f" | head -n 1)"
+      if [[ -n "$outcome" ]]; then printf '\noutcome: %s\n' "$outcome" >> "$out"; fi
       DIGESTS+=("$out")
       CAND_OF["$out"]="$f"
       ;;
@@ -259,6 +261,7 @@ error-retry chains, unbatched small steps, search-when-the-path-is-already-known
 skill/tool use, subagent sprawl, or anything else you notice. For each cluster: name it, list
 which session id8s show it with brief call-index evidence (cite the digest's own line numbers /
 call numbers, never invent evidence), state the likely root cause, and propose a fix.
+Some digests include outcome lines; a lesson from a completed-verified session should say what worked, not only what failed.
 
 OUTPUT FORMAT (markdown, follow this structure exactly so it can be parsed downstream):
 

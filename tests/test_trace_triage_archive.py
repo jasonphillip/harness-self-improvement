@@ -120,6 +120,17 @@ def test_engine_none_leaves_candidates():
         assert c.exists() and not w.archive.exists()
 
 
+def test_outcome_reaches_engine_prompt():
+    with tempfile.TemporaryDirectory() as td:
+        w = World(td)
+        candidate = w.candidate("abcdef12")
+        candidate.write_text(candidate.read_text().replace("---\n", "outcome: completed-verified\n---\n", 1))
+        result = w.run("--engine", "none")
+        assert result.returncode == 0, result.stderr
+        assert "outcome: completed-verified" in result.stdout
+        assert "should say what worked, not only what failed" in result.stdout
+
+
 def test_codex_candidate_is_digested_without_reasoning_or_success_output():
     with tempfile.TemporaryDirectory() as td:
         w = World(td)

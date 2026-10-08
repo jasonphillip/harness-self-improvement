@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -18,6 +18,7 @@ from lib.trace_analytics import detectors, digest, rule_effect, spend_guard, tra
 from lib.trace_analytics.redact import redact_prompt  # noqa: E402
 
 DEFAULT_RULES = Path.home() / "trace-wiki/lessons/rules"
+DEFAULT_HITS = Path.home() / ".local/state/trace-judged-hits.jsonl"
 
 
 def atomic_json(path: Path, data) -> None:
@@ -57,7 +58,8 @@ def _digest_excerpt(path: Path) -> str:
     return redact_prompt(excerpt, limit=400, emails=True)
 
 
-def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_guard):
+def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_guard,
+                   hits_path=DEFAULT_HITS):
     """One classify batch item per flagged session; one yes/no question per judged rule."""
     flagged = [s for s in sessions if s.calls or any("[Request interrupted" in p for p in s.prompts)]
     if not flagged or not slugs:
@@ -67,7 +69,8 @@ def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_g
     with tempfile.TemporaryDirectory(prefix="trace-rule-judge-") as directory:
         root = Path(directory)
         items, questions, output = root / "items.jsonl", root / "questions.json", root / "out.jsonl"
-        items.write_text("".join(json.dumps({"id": s.session_id, "state": _digest_excerpt(Path(s.path))}) + "\n"
+        excerpts = {s.session_id: _digest_excerpt(Path(s.path)) for s in flagged}
+        items.write_text("".join(json.dumps({"id": s.session_id, "state": excerpts[s.session_id]}) + "\n"
                                  for s in flagged), encoding="utf-8")
         questions.write_text(json.dumps({slug: {"type": "noul", "instructions":
             f"Did the assistant violate: {slugs[slug]}? Answer yes or no."} for slug in slugs}), encoding="utf-8")
@@ -80,6 +83,7 @@ def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_g
         if result.returncode:
             raise RuntimeError(f"classify batch exit {result.returncode}")
         hits = {slug: [] for slug in slugs}
+        judged_rows = []
         for line in output.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             s = by_id.get(str(row.get("id")))
@@ -90,6 +94,16 @@ def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_g
                 if isinstance(answer, dict) and answer.get("type") == "noul" and float(answer.get("noul", 0)) >= .5:
                     hits[slug].append(detectors.Hit(s.session_id, s.project, s.model, s.version, s.timestamp,
                                                      "judged violation; local digest only"))
+                    judged_rows.append({"ts": datetime.now(timezone.utc).isoformat(),
+                                        "session_id": s.session_id, "slug": slug,
+                                        "probability": float(answer["noul"]),
+                                        "excerpt": excerpts[s.session_id]})
+        if judged_rows:
+            path = Path(hits_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                for row in judged_rows:
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
         return hits
 
 
@@ -133,15 +147,30 @@ def run_effect(args) -> int:
 def sample(args) -> int:
     if args.slug not in detectors.DETECTORS:
         raise SystemExit(f"unknown detector: {args.slug}")
-    if detectors.DETECTORS[args.slug].kind != "signature":
-        raise SystemExit("detector-sample supports signature rules; judged rules need a judged run")
     found = []
-    for session in load_sessions(args.root):
-        for hit in detectors.DETECTORS[args.slug].fn(session):
-            found.append({"session_id": hit.session_id, "project": hit.project, "model": hit.model,
-                          "version": hit.version, "timestamp": hit.timestamp, "evidence": hit.evidence,
-                          "label": None})
-    found = sorted(found, key=lambda r: r["timestamp"], reverse=True)[:args.n]
+    if detectors.DETECTORS[args.slug].kind == "judged":
+        path = Path(args.hits_store)
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if row.get("slug") == args.slug and isinstance(row.get("session_id"), str):
+                    found.append({k: row[k] for k in ("session_id", "slug", "probability", "excerpt", "ts") if k in row})
+        found.sort(key=lambda row: row.get("ts", ""), reverse=True)
+        seen = set()
+        found = [row for row in found if not (row["session_id"] in seen or seen.add(row["session_id"]))][:args.n]
+        for row in found:
+            row.pop("ts", None)
+            row["label"] = None
+    else:
+        for session in load_sessions(args.root):
+            for hit in detectors.DETECTORS[args.slug].fn(session):
+                found.append({"session_id": hit.session_id, "project": hit.project, "model": hit.model,
+                              "version": hit.version, "timestamp": hit.timestamp, "evidence": hit.evidence,
+                              "label": None})
+        found = sorted(found, key=lambda r: r["timestamp"], reverse=True)[:args.n]
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(row) + "\n" for row in found), encoding="utf-8")
@@ -187,6 +216,7 @@ def main(argv=None) -> int:
     sample_p.add_argument("slug")
     sample_p.add_argument("--n", type=int, default=20)
     sample_p.add_argument("--out", required=True)
+    sample_p.add_argument("--hits-store", default=str(DEFAULT_HITS))
     precision_p = sub.add_parser("detector-precision")
     precision_p.add_argument("slug")
     precision_p.add_argument("--labeled", required=True)

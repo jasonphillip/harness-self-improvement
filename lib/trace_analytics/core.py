@@ -347,7 +347,7 @@ def _reasoning_totals(records: list[SessionRecord]) -> dict:
 
 def summarize(records: list[SessionRecord], *, harness: str = "", root: str = "", since: str | None = None,
               generated: str | None = None, skipped_unchanged: int = 0, top_tools: int = 15,
-              extra_meta: dict | None = None) -> dict:
+              extra_meta: dict | None = None, outcome_decisions: dict[str, str] | None = None) -> dict:
     """Build the summary dict (same numbers the markdown report prints; serialized as summary.json)."""
     rows = sorted((session_row(r) for r in records), key=lambda r: (-r["steps"], r["id8"]))
     tools: Counter = Counter()
@@ -375,17 +375,25 @@ def summarize(records: list[SessionRecord], *, harness: str = "", root: str = ""
         bucket["tool_calls"] += row["tool_calls"]
     for bucket in mode_denials.values():
         bucket["per_100_calls"] = round(100 * bucket["denials"] / bucket["tool_calls"], 2) if bucket["tool_calls"] else 0.0
+    from .outcomes import DECISION_LABELS
     outcomes = {}
     for row in rows:
         if row["subagent"]:
             continue
         sig = row["signals"]
-        label = ("corrected" if sig.get("CORRECTED") and row["corrected_status"] != "unjudged" else
-                 "reverted" if row["reverted"] else
+        marker_label = DECISION_LABELS.get((outcome_decisions or {}).get(row["session_id"])) if harness == "claude" else None
+        label = ("reverted" if row["reverted"] else
+                 "corrected" if sig.get("CORRECTED") and row["corrected_status"] != "unjudged" else
+                 marker_label if marker_label else
                  "interrupted-only" if sig.get("INTERRUPTED") else
-                 "completed" if row["verified_done"] else "unknown")
+                 "unknown")
         outcomes[row["session_id"]] = label
     distribution = dict(Counter(outcomes.values()))
+    labeled_share = 1 - distribution.get("unknown", 0) / len(outcomes) if outcomes else 0.0
+    if labeled_share >= .3:
+        for row in rows:
+            if not row["subagent"]:
+                row["outcome"] = outcomes[row["session_id"]]
     summary = {
         "harness": harness,
         "root": root,
@@ -415,8 +423,8 @@ def summarize(records: list[SessionRecord], *, harness: str = "", root: str = ""
         "flag_counts": {f: flag_counts.get(f, 0) for f in FLAG_ORDER},
         "signals": signal_summary,
         "denials_by_mode": mode_denials,
-        "session_outcomes": {"distribution": distribution, "labeled_share": round(1 - distribution.get("unknown", 0) / len(outcomes), 3) if outcomes else 0.0,
-                             "labels": outcomes},
+        "session_outcomes": {"distribution": distribution, "labeled_share": round(labeled_share, 3),
+                             "used": labeled_share >= .3, "labels": outcomes},
         "flagged": len(flagged),
         "sessions_table": rows,
         "outliers": _outliers(rows),

@@ -171,6 +171,8 @@ def render_markdown(summary: dict, records: list[SessionRecord] | None = None, *
     outcomes = summary.get("session_outcomes") or {}
     L.append(f"Labeled share: {outcomes.get('labeled_share', 0):.1%}. Distribution: " +
              ", ".join(f"{k} {v}" for k, v in sorted((outcomes.get("distribution") or {}).items())) + ".")
+    if not outcomes.get("used"):
+        L.append(f"outcomes not used (share {outcomes.get('labeled_share', 0) * 100:.0f} % < 30 %)")
     L.append("")
     L.append("| session id | outcome |")
     L.append("|---|---|")
@@ -199,7 +201,7 @@ def _safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", s or "x")[:40]
 
 
-def candidate_markdown(rec: SessionRecord) -> str:
+def candidate_markdown(rec: SessionRecord, outcome: str | None = None) -> str:
     row = session_row(rec)
     ctx = dict(row)
     ctx.update(THRESHOLDS)
@@ -217,6 +219,8 @@ def candidate_markdown(rec: SessionRecord) -> str:
     L.append(f"tool_errors: {rec.tool_errors}")
     L.append(f"subagent: {str(rec.subagent).lower()}")
     L.append(f"path: {rec.path}")
+    if outcome is not None:
+        L.append(f"outcome: {outcome}")
     L.append("---")
     L.append("")
     L.append(f"# Candidate eval case — {rec.harness} `{_core_id8(rec.session_id)}`")
@@ -253,7 +257,7 @@ def candidate_markdown(rec: SessionRecord) -> str:
     return "\n".join(L)
 
 
-def write_candidates(out_dir: str | os.PathLike, flagged: list[SessionRecord]) -> list[str]:
+def write_candidates(out_dir: str | os.PathLike, flagged: list[SessionRecord], *, summary: dict | None = None) -> list[str]:
     """One `<harness>-<session8>.md` per flagged record. Returns the written paths."""
     d = Path(os.path.expanduser(str(out_dir)))
     d.mkdir(parents=True, exist_ok=True)
@@ -263,7 +267,9 @@ def write_candidates(out_dir: str | os.PathLike, flagged: list[SessionRecord]) -
             continue
         name = f"{_safe(rec.harness)}-{_safe(_core_id8(rec.session_id))}.md"
         p = d / name
-        p.write_text(candidate_markdown(rec), encoding="utf-8")
+        outcomes = (summary or {}).get("session_outcomes") or {}
+        label = outcomes.get("labels", {}).get(rec.session_id) if outcomes.get("used") else None
+        p.write_text(candidate_markdown(rec, label), encoding="utf-8")
         written.append(str(p))
     return written
 

@@ -26,7 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
-from lib.trace_analytics import core, report, corrected  # noqa: E402
+from lib.trace_analytics import core, report, corrected, outcomes  # noqa: E402
 from lib.trace_analytics.model import HARNESSES, SessionRecord  # noqa: E402
 
 DEFAULT_OUT = os.path.expanduser("~/trace-wiki/claude-auto/trace-analytics")
@@ -190,6 +190,7 @@ def run_format(fmt: str, args) -> dict | None:
 
     summary = core.summarize(records, harness=fmt, root=root, since=args.since, generated=gen,
                              skipped_unchanged=skipped_cached,
+                             outcome_decisions=outcomes.read_decisions() if fmt == "claude" else None,
                              extra_meta={"elapsed_s": round(elapsed, 1), "files_seen": n_seen,
                                          "cost_heavy_p90_tokens": p90,
                                          "state_file": str(state_path)})
@@ -223,7 +224,7 @@ def run_format(fmt: str, args) -> dict | None:
     out_dir = Path(os.path.expanduser(args.out or DEFAULT_OUT))
     out_dir.mkdir(parents=True, exist_ok=True)
     cand_dir = Path(os.path.expanduser(args.candidates)) if args.candidates else out_dir / "candidates"
-    written = report.write_candidates(cand_dir, candidates)
+    written = report.write_candidates(cand_dir, candidates, summary=summary)
     summary["candidates_written"] = written
     md = report.render_markdown(summary, records, candidates_written=written)
     report_path = out_dir / f"{fmt}-{day}.md"
@@ -233,6 +234,8 @@ def run_format(fmt: str, args) -> dict | None:
     if not args.no_cache:
         save_state(state_path, state)
     print(str(report_path))
+    print(f"[{fmt}] outcome distribution: {summary['session_outcomes']['distribution']}; "
+          f"labeled share: {summary['session_outcomes']['labeled_share']:.1%}")
     if args.json:
         print(json.dumps({k: v for k, v in summary.items() if k != "sessions_table"}, default=str))
     t = summary["totals"]

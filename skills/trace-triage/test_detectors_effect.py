@@ -320,6 +320,52 @@ def test_judged_batch_uses_one_bounded_digest_per_session(tmp_path):
 
     result = cli.judge_sessions([session], {"freeze-requested-delta": "Freeze.",
                                 "report-outcomes-before-machinery": "Report."},
-                                cap=1.0, runner=fake_runner, guard=Guard())
+                                cap=1.0, runner=fake_runner, guard=Guard(),
+                                hits_path=tmp_path / "hits.jsonl")
     assert len(result["freeze-requested-delta"]) == 1
     assert result["report-outcomes-before-machinery"] == [] and calls == ["record"]
+
+
+def test_judged_hits_append_sample_and_precision(tmp_path):
+    path = Path(__file__).resolve().parent / "scripts/rule_effect_cli.py"
+    spec = importlib.util.spec_from_file_location("rule_effect_cli_judged", path)
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    session = trace(tmp_path, [("Read", {"file_path": "/tmp/a"}, None)])
+    store = tmp_path / "hits.jsonl"
+
+    class Guard:
+        def check(self, cap): return {}
+        def usage_total(self): return {}
+        def record(self, *args): pass
+
+    def runner(argv, **_kw):
+        out = Path(argv[argv.index("--out") + 1])
+        out.write_text(json.dumps({"id": session.session_id, "answers": {
+            "freeze-requested-delta": {"type": "noul", "noul": .9}}}) + "\n")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    cli.judge_sessions([session], {"freeze-requested-delta": "Freeze."}, cap=1,
+                       runner=runner, guard=Guard(), hits_path=store)
+    row = json.loads(store.read_text().strip())
+    assert set(row) == {"ts", "session_id", "slug", "probability", "excerpt"}
+    assert row["probability"] == .9 and len(row["excerpt"]) <= 400
+    assert row["excerpt"] == cli._digest_excerpt(Path(session.path))
+    store.write_text(store.read_text() + store.read_text())
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "ledger.json").write_text(json.dumps({"freeze-requested-delta": {"state": "promoted",
+        "rule": "Freeze.", "precision": None, "detector_version": 1}}))
+    sample = tmp_path / "sample.jsonl"
+    cli.main(["detector-sample", "freeze-requested-delta", "--n", "20", "--out", str(sample),
+              "--hits-store", str(store), "--rules-dir", str(rules)])
+    rows = [json.loads(line) for line in sample.read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["label"] is None
+    assert rows[0]["excerpt"] == row["excerpt"]
+    rows[0]["label"] = True
+    sample.write_text(json.dumps(rows[0]) + "\n")
+    cli.main(["detector-precision", "freeze-requested-delta", "--labeled", str(sample),
+              "--rules-dir", str(rules)])
+    ledger = json.loads((rules / "ledger.json").read_text())
+    assert ledger["freeze-requested-delta"]["precision"] == 1.0
+    assert "calibrated" in rule_effect.render(ledger, date.today())
