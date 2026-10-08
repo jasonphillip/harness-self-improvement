@@ -48,9 +48,9 @@ set -euo pipefail
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/../../.." && pwd)"     # scripts/ -> trace-triage/ -> skills/ -> REPO
 WIKI="${TRACE_TRIAGE_WIKI:-$HOME/trace-wiki}"
-CAND_DIR="$WIKI/claude-auto/trace-analytics/candidates"
-DIG_DIR="$WIKI/claude-auto/trace-triage/digests"
-OUT_DIR="$WIKI/claude-auto/trace-triage"
+CAND_DIR="${TRACE_TRIAGE_CAND_DIR:-$WIKI/claude-auto/trace-analytics/candidates}"
+DIG_DIR="${TRACE_TRIAGE_DIG_DIR:-$WIKI/claude-auto/trace-triage/digests}"
+OUT_DIR="${TRACE_TRIAGE_OUT_DIR:-$WIKI/claude-auto/trace-triage}"
 CHANGELOG="$WIKI/CHANGELOG.md"
 
 PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-}}"
@@ -82,7 +82,7 @@ ENGINE_REQUESTED="$ENGINE"
 
 cd "$REPO"   # lib.trace_analytics.digest is a package-relative import; needs REPO as cwd (or on PYTHONPATH)
 
-DATE_TAG="$(date +%Y-%m-%d)"
+DATE_TAG="${TRACE_TRIAGE_DATE_TAG:-$(date +%Y-%m-%d)}"
 mkdir -p "$DIG_DIR" "$OUT_DIR"
 
 CLEANUP_PATHS=()
@@ -440,7 +440,11 @@ RUN_TS="$(date '+%Y-%m-%d %H:%M')"
   echo "Engine: $ENGINE_USED · candidates digested: ${#DIGESTS[@]} · in the prompt: ${#INCLUDED[@]} · generated: $RUN_TS · repo: $REPO"
   echo
   if [[ ${#DROPPED[@]} -gt 0 ]]; then
-    echo "Left out to fit the engine's input cap (newest candidates go in first): ${DROPPED[*]}"
+    if [[ -n "${TRACE_TRIAGE_DATE_TAG:-}" ]]; then
+      echo "Dropped ${#DROPPED[@]} candidates to fit the engine's input cap (most flags first): ${DROPPED[*]}"
+    else
+      echo "Left out to fit the engine's input cap (newest candidates go in first): ${DROPPED[*]}"
+    fi
     echo
   fi
   if [[ "$ENGINE_REQUESTED" == "claude" ]]; then

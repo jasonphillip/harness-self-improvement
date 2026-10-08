@@ -114,6 +114,48 @@ def parse_trace(path: Path) -> SessionTrace:
     return session
 
 
+def parse_codex_trace(path: Path) -> SessionTrace:
+    """Adapt Codex tool calls to the signature detector input shape."""
+    session = SessionTrace(session_id=path.stem, path=str(path))
+    by_id: dict[str, Call] = {}
+    turn = 0
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            payload = row.get("payload") or {}
+            if row.get("type") == "session_meta":
+                session.session_id = str(payload.get("id") or session.session_id)
+                session.project = str(payload.get("cwd") or "")
+                session.timestamp = str(row.get("timestamp") or "")
+            elif row.get("type") == "event_msg" and payload.get("type") == "user_message":
+                turn += 1
+            elif row.get("type") == "response_item" and payload.get("type") == "function_call":
+                name = str(payload.get("name") or "")
+                try:
+                    args = json.loads(payload.get("arguments") or "{}")
+                except (ValueError, TypeError):
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                mapped = {"exec_command": "Bash", "shell_command": "Bash", "apply_patch": "Edit"}.get(name, name)
+                if mapped == "Bash" and "cmd" in args:
+                    args["command"] = args.pop("cmd")
+                call = Call(mapped, args, turn, str(payload.get("call_id") or ""),
+                            str(row.get("timestamp") or ""))
+                session.calls.append(call)
+                by_id[call.assistant_id] = call
+            elif row.get("type") == "response_item" and payload.get("type") == "function_call_output":
+                call = by_id.get(str(payload.get("call_id") or ""))
+                if call:
+                    output = str(payload.get("output") or "")
+                    if re.search(r"(?i)\b(?:error|permission denied|exit code [1-9]|failed)\b", output[:1000]):
+                        call.error = output[:200]
+    return session
+
+
 def _hit(s: SessionTrace, evidence: str, call: Call | None = None) -> Hit:
     return Hit(s.session_id, s.project, call.model if call and call.model else s.model, s.version,
                (call.ts if call else s.timestamp), redact_prompt(evidence, limit=120, emails=True))

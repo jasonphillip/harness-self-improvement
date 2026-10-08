@@ -280,6 +280,8 @@ def main(argv=None) -> int:
     if not triage_path or not triage_path.is_file():
         print(f"no triage file found (looked in {wiki / 'claude-auto/trace-triage'})", file=sys.stderr)
         return 2
+    archive_match = re.fullmatch(r"triage-(\d{4}-\d{2})\.md", triage_path.name)
+    archive_source = f"archive-{archive_match.group(1)}" if archive_match else None
 
     text = triage_path.read_text(encoding="utf-8")
     items = extract_auto_apply_items(text)
@@ -331,7 +333,8 @@ def main(argv=None) -> int:
         codex_only = source_harnesses == {"codex"}
         if codex_only:
             meta["scope"] = "reference"
-        if triage_path.name not in row["sources"]:
+        source = archive_source or triage_path.name
+        if source not in row["sources"]:
             row.update(title=title, cited=row["cited"] + 1, last_seen=today)
             row["seen"] = row["cited"]
             # A repeat with no meta line (old-format block, or the engine dropped it) counts as
@@ -344,7 +347,7 @@ def main(argv=None) -> int:
                     if row["rule"] and row["rule"] != meta["rule"]:
                         row["rule_changed_at"] = datetime.now(timezone.utc).isoformat()
                     row.update(rule=meta["rule"], scope=meta["scope"], paths=meta["paths"])
-            row["sources"].append(triage_path.name)
+            row["sources"].append(source)
             grew.add(slug)
         row["confidence"] = max(row["confidence"], meta["confidence"], key=_CONFIDENCE.get)
         if codex_only:
@@ -376,9 +379,11 @@ def main(argv=None) -> int:
             row.pop("pending_reason", None)
         elif row["promoted"]:
             row.pop("pending_reason", None)
+        elif archive_source:
+            row["pending_reason"] = ab_reason(row, slug, scenarios) or "awaiting A/B"
         elif not a.no_ab_gate and (reason := ab_reason(row, slug, scenarios)):
             row["pending_reason"] = reason
-        elif row["scope"] == "paths" and (not row["evicted"] or slug in grew):
+        elif not archive_source and row["scope"] == "paths" and (not row["evicted"] or slug in grew):
             row["promoted"] = True
             row["evicted"] = None
             row.pop("pending_reason", None)
@@ -389,7 +394,7 @@ def main(argv=None) -> int:
     universal_count = sum(row["promoted"] and row["scope"] == "universal" for row in ledger.values())
     candidates = sorted((slug for slug, row in ledger.items()
                          if row["state"] == "pending" and row["scope"] == "universal" and row["rule"]
-                         and (a.no_ab_gate or ab_reason(row, slug, scenarios) is None)
+                         and not archive_source and (a.no_ab_gate or ab_reason(row, slug, scenarios) is None)
                          and (row["confidence"] == "high" or row["cited"] >= 2)),
                         key=lambda slug: (ledger[slug]["first_seen"], slug))
     for index, slug in enumerate(candidates):

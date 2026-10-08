@@ -13,10 +13,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib.trace_analytics import detectors, digest, replay, rule_effect, spend_guard, trace_sources  # noqa: E402
 from lib.trace_analytics.redact import redact_prompt  # noqa: E402
 from lib.trace_analytics.privacy import is_private_session  # noqa: E402
+import archive_mine
 
 DEFAULT_RULES = Path.home() / "trace-wiki/lessons/rules"
 DEFAULT_HITS = Path.home() / ".local/state/trace-judged-hits.jsonl"
@@ -110,6 +112,8 @@ def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_g
 
 
 def run_effect(args) -> int:
+    if args.history:
+        return run_history(args)
     rules = Path(args.rules_dir)
     ledger_path = rules / "ledger.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
@@ -143,6 +147,52 @@ def run_effect(args) -> int:
     (rules / "effect.md").write_text(rule_effect.render(ledger, today, replay.latest_rates(replay.read_rows())), encoding="utf-8")
     (rules / "effect-summary.md").write_text(rule_effect.summary(ledger, today), encoding="utf-8")
     print(f"effect: {len(sessions)} sessions, {len(promoted)} promoted rules; {rules / 'effect.md'}")
+    return 0
+
+
+def run_history(args) -> int:
+    """Monthly signature rates over every main-session root, without hosted judgments."""
+    first = args.first or '2026-02'
+    last = date.today().strftime('%Y-%m')
+    months = list(archive_mine.month_range(first, last))
+    grouped = archive_mine.scan(first, last)
+    rules = Path(args.rules_dir) if args.rules_dir and args.rules_dir != str(DEFAULT_RULES) else Path(
+        os.environ.get('TRACE_TRIAGE_WIKI', str(Path.home() / 'trace-wiki'))) / 'lessons/rules'
+    ledger_path = rules / 'ledger.json'
+    ledger = json.loads(ledger_path.read_text(encoding='utf-8')) if ledger_path.exists() else {}
+    signatures = {slug: detector for slug, detector in detectors.DETECTORS.items()
+                  if detector.kind == 'signature'}
+    counts = {slug: {month: 0 for month in months} for slug in signatures}
+    for month in months:
+        for rec in grouped.get(month, []):
+            session = (detectors.parse_trace(Path(rec.path)) if rec.harness == 'claude' else
+                       detectors.parse_codex_trace(Path(rec.path)))
+            if is_private_session(session):
+                continue
+            for slug, detector in signatures.items():
+                if detector.fn(session):
+                    counts[slug][month] += 1
+    lines = ['# Detector monthly history', '',
+             'Rates are sessions with a signature hit per 100 main sessions across Claude and Codex roots.',
+             'A * marks the promotion month. Precision is the ledger value.', '',
+             '| Detector | Precision | Promotion | ' + ' | '.join(months) + ' |',
+             '|---|---:|---|'+ '|'.join('---:' for _ in months) + '|',
+             '| Main sessions | | | ' + ' | '.join(str(len(grouped.get(month, []))) for month in months) + ' |']
+    for slug in sorted(signatures):
+        row = ledger.get(slug, {})
+        precision = row.get('precision')
+        promotion = str(row.get('promoted_date') or '')[:7]
+        cells = []
+        for month in months:
+            n = len(grouped.get(month, []))
+            rate = f'{100 * counts[slug][month] / n:.2f}' if n else '—'
+            cells.append(f'{rate}{"*" if month == promotion else ""}')
+        lines.append(f'| {slug} | {precision if precision is not None else "—"} | '
+                     f'{promotion or "—"} | ' + ' | '.join(cells) + ' |')
+    rules.mkdir(parents=True, exist_ok=True)
+    path = rules / 'history.md'
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    print(f'history: {len(months)} months, {sum(map(len, grouped.values()))} main sessions; {path}')
     return 0
 
 
@@ -212,6 +262,8 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     effect = sub.add_parser("effect")
     effect.add_argument("--since")
+    effect.add_argument("--history", action="store_true")
+    effect.add_argument("--from", dest="first")
     effect.add_argument("--backfill", action="store_true")
     effect.add_argument("--no-judge", action="store_true")
     sample_p = sub.add_parser("detector-sample")
