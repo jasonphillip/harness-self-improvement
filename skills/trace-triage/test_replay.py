@@ -358,7 +358,8 @@ def test_weekly_chain_skips_replay(tmp_path):
     replay_cli = stub("replay", "if [ \"$2\" = '--due-check' ]; then echo 'replay: skipped (rules unchanged)'; exit 1; fi; exit 99")
     chain = Path(__file__).resolve().parents[2] / "bin/trace-weekly"
     env = {**os.environ, "TRACE_WEEKLY_ANALYTICS": analytics, "TRACE_WEEKLY_TRIAGE": triage,
-           "TRACE_WEEKLY_EFFECT": effect, "TRACE_WEEKLY_REPLAY": replay_cli}
+           "TRACE_WEEKLY_EFFECT": effect, "TRACE_WEEKLY_REPLAY": replay_cli,
+           "TRACE_WEEKLY_WIKI": str(tmp_path / "wiki")}
     result = subprocess.run([str(chain)], env=env, capture_output=True, text=True)
     assert result.returncode == 0 and "replay: skipped (rules unchanged)" in result.stdout
     assert calls.read_text().splitlines() == ["analytics", "triage", "effect", "replay"]

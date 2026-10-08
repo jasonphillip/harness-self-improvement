@@ -37,7 +37,7 @@ def run(wiki, path=None, *args):
     argv = [sys.executable, str(SCRIPT)]
     if path is not None:
         argv.append(str(path))
-    result = subprocess.run([*argv, "--wiki", str(wiki), *map(str, args)], capture_output=True, text=True,
+    result = subprocess.run([*argv, "--wiki", str(wiki), "--no-ab-gate", *map(str, args)], capture_output=True, text=True,
                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert result.returncode == 0, result.stderr
     return result
@@ -296,7 +296,8 @@ def test_shell_auto_applies_and_logs_summary(tmp_path):
     world = shell_world(tmp_path)
     result = subprocess.run([str(TRIAGE_SCRIPT)], env=world.env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert ledger(world.wiki)["check-errors"]["promoted"]
+    assert ledger(world.wiki)["check-errors"]["state"] == "pending"
+    assert ledger(world.wiki)["check-errors"]["pending_reason"] == "needs scenario"
     summary = next(line for line in result.stdout.splitlines() if line.startswith("applied:"))
     log = (world.wiki / "CHANGELOG.md").read_text()
     assert summary in log.split(f"## {DATE}\n")[1].splitlines()[0]
@@ -365,8 +366,8 @@ def test_metaless_repeat_keeps_rule_in_force(tmp_path):
                      encoding="utf-8")
     second = tdir / "triage-2026-01-08.md"
     second.write_text("## AUTO-APPLY-SAFE\n\n### Keep It (slug: keep-it)\n\nWhy: seen again\n", encoding="utf-8")
-    assert mod.main([str(first), "--wiki", str(wiki)]) == 0
-    assert mod.main([str(second), "--wiki", str(wiki)]) == 0
+    assert mod.main([str(first), "--wiki", str(wiki), "--no-ab-gate"]) == 0
+    assert mod.main([str(second), "--wiki", str(wiki), "--no-ab-gate"]) == 0
     import json
     row = json.loads((wiki / "lessons/rules/ledger.json").read_text(encoding="utf-8"))["keep-it"]
     assert row["rule"] == "Keep the rule." and row["scope"] == "universal"
@@ -386,8 +387,8 @@ def test_none_bullet_is_not_a_decision_and_rule_wording_is_stable(tmp_path):
     first.write_text(block.format(rule="First wording."), encoding="utf-8")
     second = tdir / "triage-2026-01-08.md"
     second.write_text(block.format(rule="Second wording."), encoding="utf-8")
-    assert apply.main([str(first), "--wiki", str(wiki)]) == 0
-    assert apply.main([str(second), "--wiki", str(wiki)]) == 0
+    assert apply.main([str(first), "--wiki", str(wiki), "--no-ab-gate"]) == 0
+    assert apply.main([str(second), "--wiki", str(wiki), "--no-ab-gate"]) == 0
     row = json.loads((wiki / "lessons/rules/ledger.json").read_text(encoding="utf-8"))["keep-it"]
     assert row["rule"] == "First wording." and row["seen"] == 2
     assert not (wiki / "DECISIONS.md").exists() or "none" not in (wiki / "DECISIONS.md").read_text(encoding="utf-8").lower().split("## pending")[-1]

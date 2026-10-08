@@ -3,6 +3,11 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 "${TRACE_WEEKLY_ANALYTICS:-$REPO/bin/trace-analytics}" --all-formats --since 7d
 "${TRACE_WEEKLY_TRIAGE:-$REPO/bin/trace-triage}"
+PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+WORKFLOW="$REPO/skills/trace-triage/scripts/scenario_workflow.py"
+WIKI="${TRACE_WEEKLY_WIKI:-$HOME/trace-wiki}"
+SCENARIOS="${TRACE_WEEKLY_SCENARIOS:-$REPO/skills/trace-triage/replay/scenarios}"
+"$PY" "$WORKFLOW" draft --wiki "$WIKI" --scenarios-dir "$SCENARIOS"
 if [[ "${TRACE_JUDGE:-0}" == "1" ]]; then
   "${TRACE_WEEKLY_EFFECT:-$REPO/bin/trace-triage}" effect
 else
@@ -11,3 +16,6 @@ fi
 if "${TRACE_WEEKLY_REPLAY:-$REPO/bin/trace-triage}" replay --due-check; then
   "${TRACE_WEEKLY_REPLAY:-$REPO/bin/trace-triage}" replay || echo "replay: failed; weekly chain continues" >&2
 fi
+"$PY" "$WORKFLOW" ab --wiki "$WIKI" --scenarios-dir "$SCENARIOS" \
+  --replay-cli "${TRACE_WEEKLY_REPLAY:-$REPO/bin/trace-triage}" \
+  --apply-cli "${TRACE_WEEKLY_APPLY:-$REPO/skills/trace-triage/scripts/apply_lessons.py}"

@@ -16,8 +16,11 @@ import json
 import re
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from lib.trace_analytics.privacy import is_private_session  # noqa: E402
 
 _SECTION_RX = re.compile(r"^##\s+AUTO-APPLY-SAFE\s*$", re.M | re.I)
 _NEXT_H2_RX = re.compile(r"^##\s+\S", re.M)
@@ -27,6 +30,7 @@ _SLUGIFY_RX = re.compile(r"[^a-z0-9]+")
 _CONFIDENCE = {"low": 0, "medium": 1, "high": 2}
 _SESSION_ID_RX = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})(?![0-9a-f])", re.I)
 _SOURCE_DATE_RX = re.compile(r"(?:triage|backfill)-(\d{4}-\d{2}-\d{2})")
+SCENARIOS = Path(__file__).resolve().parents[1] / "replay/scenarios"
 
 
 def slugify(title: str) -> str:
@@ -129,6 +133,36 @@ def sync_state(row: dict) -> None:
         row["state"] = "pending" if eligible else "candidate"
 
 
+def scenario_slugs(directory: Path) -> set[str]:
+    slugs = set()
+    for path in directory.glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data.get("slug"), str):
+                slugs.add(data["slug"])
+        except (ValueError, OSError, AttributeError):
+            continue
+    return slugs
+
+
+def ab_reason(row: dict, slug: str, scenarios: set[str]) -> str | None:
+    if slug not in scenarios:
+        return "needs scenario"
+    ab = row.get("ab")
+    if not isinstance(ab, dict):
+        return "awaiting A/B"
+    try:
+        changed = datetime.fromisoformat(row.get("rule_changed_at") or row["first_seen"])
+        tested = datetime.fromisoformat(ab["ts"])
+        changed = changed.replace(tzinfo=changed.tzinfo or timezone.utc)
+        tested = tested.replace(tzinfo=tested.tzinfo or timezone.utc)
+        if tested < changed:
+            return "awaiting A/B"
+    except (ValueError, TypeError, KeyError):
+        return "awaiting A/B"
+    return None if ab.get("verdict") == "helps" else f"A/B: {ab.get('verdict', 'unclear')}"
+
+
 def is_evictable(row: dict, today: str) -> bool:
     effect = row.get("effect")
     promoted_date = row.get("promoted_date")
@@ -203,7 +237,8 @@ def rebuild_rules(ledger: dict, rules_dir: Path, dry_run: bool) -> None:
     for slug, row in sorted(ledger.items()):
         if row["state"] == "pending" and row["rule"]:
             pending += (f"- {slug} | {row['title']} | {sanitize_rule(row['rule'])} | "
-                        f"cited {row['cited']} | first_seen {row['first_seen']}\n")
+                        f"cited {row['cited']} | first_seen {row['first_seen']} | "
+                        f"{row.get('pending_reason', 'cap full')}\n")
         if row["state"] == "candidate" and row["rule"]:
             candidates += (f"- {slug} | {row['title']} | {sanitize_rule(row['rule'])} | "
                            f"cited {row['cited']} | first_seen {row['first_seen']}\n")
@@ -232,6 +267,8 @@ def main(argv=None) -> int:
     ap.add_argument("--decisions", help="default: <wiki>/DECISIONS.md")
     ap.add_argument("--max-universal", type=int, default=12)
     ap.add_argument("--dry-run", action="store_true", help="report what would be written, write nothing")
+    ap.add_argument("--no-ab-gate", action="store_true", help="restore eligibility-only promotion")
+    ap.add_argument("--scenarios-dir", type=Path, default=SCENARIOS)
     a = ap.parse_args(argv)
     if a.max_universal < 0:
         ap.error("--max-universal must be nonnegative")
@@ -249,6 +286,7 @@ def main(argv=None) -> int:
     lessons_dir = wiki / "lessons"
     ledger_path = rules_dir / "ledger.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {}
+    scenarios = scenario_slugs(a.scenarios_dir)
     for row in ledger.values():
         migrate_row(row)
     today = date.today().isoformat()
@@ -262,6 +300,7 @@ def main(argv=None) -> int:
         claude_source = bool(re.search(r"^Claude sessions:\s*\S", body, re.M | re.I))
         claude_ids_line = re.search(r"^Claude sessions:\s*(.*)$", body, re.M | re.I)
         repo_match = re.search(r"^repo:\s*(/[^\n]+)", body, re.M)
+        project_match = re.search(r"^(?:project|path):\s*([^\n]+)", body, re.M)
         target = str(Path(repo_match.group(1).strip()) / "AGENTS.md") if codex_source and repo_match else None
         if codex_source and target and meta["rule"]:
             codex_decisions.append(f"add to {target}: {meta['rule']}")
@@ -279,6 +318,10 @@ def main(argv=None) -> int:
                             "promoted_date": None, "state": "reference", "detector": None,
                             "precision": None, "effect": None}
         row = ledger[slug]
+        if is_private_session(body) or is_private_session({
+                "project": project_match.group(1) if project_match else None,
+                "path": repo_match.group(1) if repo_match else None}):
+            row["private"] = True
         source_harnesses = set(row.get("source_harnesses", ["claude"] if row.get("sources") else []))
         source_harnesses.update((["codex"] if codex_source else []) + (["claude"] if claude_source or not codex_source else []))
         if codex_source or "source_harnesses" in row:
@@ -298,6 +341,8 @@ def main(argv=None) -> int:
                 # Same scope and a rule already recorded: keep the wording. A weekly rewording of
                 # an always-loaded rule is churn (ACE: patch, do not rewrite); only seen/last move.
                 if not (row["rule"] and meta["scope"] == row["scope"]):
+                    if row["rule"] and row["rule"] != meta["rule"]:
+                        row["rule_changed_at"] = datetime.now(timezone.utc).isoformat()
                     row.update(rule=meta["rule"], scope=meta["scope"], paths=meta["paths"])
             row["sources"].append(triage_path.name)
             grew.add(slug)
@@ -328,9 +373,15 @@ def main(argv=None) -> int:
                      (row["cited"] >= 2 and _CONFIDENCE[row["confidence"]] >= _CONFIDENCE["medium"])))
         if not eligible:
             row["promoted"] = False
+            row.pop("pending_reason", None)
+        elif row["promoted"]:
+            row.pop("pending_reason", None)
+        elif not a.no_ab_gate and (reason := ab_reason(row, slug, scenarios)):
+            row["pending_reason"] = reason
         elif row["scope"] == "paths" and (not row["evicted"] or slug in grew):
             row["promoted"] = True
             row["evicted"] = None
+            row.pop("pending_reason", None)
         elif row["evicted"] and slug in grew:
             row["evicted"] = None  # a new citation makes the old eviction eligible for review
         sync_state(row)
@@ -338,19 +389,23 @@ def main(argv=None) -> int:
     universal_count = sum(row["promoted"] and row["scope"] == "universal" for row in ledger.values())
     candidates = sorted((slug for slug, row in ledger.items()
                          if row["state"] == "pending" and row["scope"] == "universal" and row["rule"]
+                         and (a.no_ab_gate or ab_reason(row, slug, scenarios) is None)
                          and (row["confidence"] == "high" or row["cited"] >= 2)),
                         key=lambda slug: (ledger[slug]["first_seen"], slug))
-    for slug in candidates:
+    for index, slug in enumerate(candidates):
         if universal_count >= a.max_universal:
             victim = next((name for name in sorted(ledger)
                            if is_evictable(ledger[name], today)), None)
             if victim is None:
+                for waiting in candidates[index:]:
+                    ledger[waiting]["pending_reason"] = "cap full"
                 break
             ledger[victim].update(promoted=False, evicted=today)
             sync_state(ledger[victim])
             universal_count -= 1
             evicted += 1
         ledger[slug]["promoted"] = True
+        ledger[slug].pop("pending_reason", None)
         ledger[slug]["evicted"] = None
         ledger[slug]["promoted_date"] = ledger[slug]["promoted_date"] or today
         sync_state(ledger[slug])
