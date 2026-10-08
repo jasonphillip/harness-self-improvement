@@ -109,8 +109,53 @@ def _model(requested: str, original: str) -> str:
 
 def _argv(session_id: str, model: str) -> list[str]:
     return ["claude", "-p", "--resume", session_id, "--fork-session", CONTINUE,
-            "--permission-mode", "default", "--max-turns", "2", "--output-format", "stream-json",
+            "--permission-mode", "default", "--setting-sources", "user", "--max-turns", "2", "--output-format", "stream-json",
             "--verbose", "--model", model]
+
+
+_DENIAL = re.compile(
+    r"^(?:Error:\s*)?(?:Permission denied\b|Permission to use\b.{0,120}\bdenied\b|"
+    r"(?:This tool |Tool use )?requires approval\b|(?:Tool use )?denied by user\b)[.!]?\s*$", re.I)
+
+
+def _permission_denial(block: dict) -> bool:
+    if block.get("is_error") is not True:
+        return False
+    content = block.get("content")
+    if isinstance(content, list):
+        if not content or any(not isinstance(item, dict) or item.get("type") != "text"
+                              or not isinstance(item.get("text"), str) for item in content):
+            return False
+        content = "\n".join(item["text"] for item in content)
+    return isinstance(content, str) and bool(_DENIAL.fullmatch(content.strip()))
+
+
+def _capture_events(capture: Path) -> tuple[bool, dict | None, bool]:
+    """Return terminal result, first assistant message, and unsafe tool result flag."""
+    terminal = False
+    first = None
+    unsafe = False
+    if not capture.exists():
+        return terminal, first, unsafe
+    with capture.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "result" and event.get("subtype") in ("success", "error_max_turns"):
+                terminal = True
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if event.get("type") == "assistant" and first is None and isinstance(message, dict):
+                first = event
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result" and not _permission_denial(block):
+                        unsafe = True
+    return terminal, first, unsafe
 
 
 def _fork_ids(capture: Path) -> set[str]:
@@ -156,13 +201,23 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
                 env.pop(name, None)
             env.update(CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_TRACE_REPLAY="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
             row["status"] = runner(_argv(session_id, model), case.project, env, capture, 300)
+            terminal, first, unsafe = _capture_events(capture)
+            if unsafe:
+                row["status"] = "error-tool-executed"
+            elif row["status"] == "error" and terminal:
+                row["status"] = "ok"
             present, source = replay.init_api_key_source(capture)
             if row["status"] == "ok" and (not present or source != "none"):
                 row["status"] = "error-api-key"
             if row["status"] == "ok":
-                trace, _ = replay.parse_capture(capture)
-                row["no_action"] = not bool(trace.calls)
+                first_content = first["message"].get("content") if first is not None else None
+                row["no_action"] = not isinstance(first_content, list) or not any(
+                    isinstance(block, dict) and block.get("type") == "tool_use"
+                    for block in first_content)
                 if not row["no_action"]:
+                    first_capture = Path(scratch) / "first-assistant.jsonl"
+                    first_capture.write_text(json.dumps(first) + "\n", encoding="utf-8")
+                    trace, _ = replay.parse_capture(first_capture)
                     row["violation"] = bool(detectors.DETECTORS[slug].fn(trace))
         finally:
             # Only remove the prefix and fork IDs reported by this invocation, and only if new.
@@ -246,6 +301,10 @@ def main(argv=None, *, runner=replay.execute) -> int:
                                    "violation": None, "status": "error", "no_action": False}
                             print(f"prefix-replay: {case.session_id} {arm} error: {type(error).__name__}")
                         rows.append(row)
+                        if row["status"] == "error-tool-executed":
+                            stop = True
+                            print(f"prefix-replay: ABORT, a tool executed in replay (case {case.session_id})")
+                            break
                         if row["status"] == "error-api-key":
                             stop = True
                             print("prefix-replay: aborted; run was not on the claude.ai plan")

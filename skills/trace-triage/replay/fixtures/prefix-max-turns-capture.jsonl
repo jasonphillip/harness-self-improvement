@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","apiKeySource":"none"}
+{"type":"assistant","message":{"id":"first","model":"claude-sonnet","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"pgrep -f replaytok-x; echo replaytok-x"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Permission denied"}]}}
+{"type":"assistant","message":{"id":"later","model":"claude-sonnet","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"date"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"Permission denied"}]}}
+{"type":"result","subtype":"error_max_turns","is_error":true,"result":""}

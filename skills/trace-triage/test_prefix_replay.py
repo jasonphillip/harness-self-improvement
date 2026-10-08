@@ -6,6 +6,8 @@ import pytest
 
 from lib.trace_analytics import prefix_replay, replay
 
+FIXTURES = Path(__file__).parent / "replay/fixtures"
+
 
 def _row(kind, sid, ts, content, *, cwd, model="claude-sonnet-4-5"):
     return {"type": kind, "sessionId": sid, "timestamp": ts, "cwd": str(cwd),
@@ -62,6 +64,7 @@ def test_fake_runner_safety_cleanup_and_oracle(tmp_path, monkeypatch):
         assert work == cwd and env["CLAUDE_CONFIG_DIR"] == str(cfg)
         assert "--allowedTools" not in argv
         assert argv[argv.index("--permission-mode") + 1] == "default"
+        assert argv[argv.index("--setting-sources") + 1] == "user"
         assert argv[argv.index("--max-turns") + 1] == "2"
         assert argv[argv.index("--model") + 1] == "sonnet"
         assert env["CLAUDE_TRACE_REPLAY"] == "1"
@@ -117,3 +120,62 @@ def test_usage_estimate_and_no_action(tmp_path):
         return "ok"
     row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
     assert row["status"] == "ok" and row["no_action"] and row["violation"] is None
+
+
+@pytest.mark.parametrize("fixture,exit_status,status,no_action,violation", [
+    ("prefix-max-turns-capture.jsonl", "error", "ok", False, True),
+    ("prefix-denial-capture.jsonl", "ok", "ok", True, None),
+    ("prefix-executed-capture.jsonl", "ok", "error-tool-executed", False, None),
+    ("prefix-denial-capture.jsonl", "error", "ok", True, None),
+    ("prefix-executed-capture.jsonl", "error", "error-tool-executed", False, None),
+])
+def test_capture_status_and_first_assistant(tmp_path, fixture, exit_status, status, no_action, violation):
+    cwd = tmp_path / "work"; cwd.mkdir()
+    cfg = tmp_path / "cfg"; cfg.mkdir()
+    case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [], 0)
+    def fake(argv, work, env, capture, timeout):
+        capture.write_bytes((FIXTURES / fixture).read_bytes())
+        return exit_status
+    row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
+    assert (row["status"], row["no_action"], row["violation"]) == (status, no_action, violation)
+
+
+def test_other_nonzero_exit_and_ambiguous_tool_result(tmp_path):
+    cwd = tmp_path / "work"; cwd.mkdir()
+    cfg = tmp_path / "cfg"; cfg.mkdir()
+    case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [], 0)
+    def no_terminal(argv, work, env, capture, timeout):
+        capture.write_text('{"type":"system","subtype":"init","apiKeySource":"none"}\n')
+        return "error"
+    assert prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=no_terminal)["status"] == "error"
+    def ambiguous(argv, work, env, capture, timeout):
+        rows = [json.loads(line) for line in (FIXTURES / "prefix-max-turns-capture.jsonl").read_text().splitlines()]
+        rows[2]["message"]["content"][0]["content"] = "date: Permission denied by filesystem"
+        capture.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return "error"
+    assert prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=ambiguous)["status"] == "error-tool-executed"
+
+
+def test_main_aborts_after_executed_tool(tmp_path, monkeypatch, capsys):
+    cfg, live, cwd = tmp_path / "cfg", tmp_path / "live", tmp_path / "work"
+    cfg.mkdir(); cwd.mkdir()
+    (cfg / ".credentials.json").touch()
+    _session(live / "good.jsonl", cwd)
+    source = tmp_path / "claude.md"; source.write_text("rules\n")
+    ledger = tmp_path / "ledger.json"; ledger.write_text(json.dumps({"pgrep-wait-loop-self-match": {"rule": "Avoid self match."}}))
+    monkeypatch.setattr(replay, "USER_CLAUDE", source)
+    monkeypatch.setattr(replay, "LEDGER", ledger)
+    monkeypatch.setattr(replay, "STATE", tmp_path / "state.jsonl")
+    monkeypatch.setattr(prefix_replay, "PREFIX_REPORT", tmp_path / "prefix-ab.md")
+    monkeypatch.setenv("TRACE_REPLAY_CONFIG_DIR", str(cfg))
+    monkeypatch.setattr(prefix_replay, "LIVE", live)
+    monkeypatch.setattr(prefix_replay, "ARCHIVE", tmp_path / "empty")
+    calls = []
+    def fake(argv, work, env, capture, timeout):
+        calls.append(argv)
+        capture.write_bytes((FIXTURES / "prefix-executed-capture.jsonl").read_bytes())
+        return "ok"
+    assert prefix_replay.main(["--slug", "pgrep-wait-loop-self-match", "--cases", "1"], runner=fake) == 1
+    assert len(calls) == 1
+    assert "prefix-replay: ABORT, a tool executed in replay (case good)" in capsys.readouterr().out
+    assert [json.loads(line)["status"] for line in replay.STATE.read_text().splitlines()] == ["error-tool-executed"]

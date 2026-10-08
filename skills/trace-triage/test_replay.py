@@ -10,6 +10,14 @@ import pytest
 from lib.trace_analytics import replay
 
 
+@pytest.fixture(autouse=True)
+def isolated_replay_paths(tmp_path, monkeypatch):
+    for name, filename in (("STATE", "state.jsonl"), ("REPORT", "replay.md"),
+                           ("AB_REPORT", "ab.md"), ("EFFECT", "effect.md"),
+                           ("LEDGER", "ledger.json")):
+        monkeypatch.setattr(replay, name, tmp_path / filename)
+
+
 def ab_fixture(tmp_path, monkeypatch):
     cfg = tmp_path / "cfg"
     cfg.mkdir()
@@ -336,6 +344,24 @@ def test_report_before_after(tmp_path):
     replay.update_effect(effect, {"x": "50%"})
     assert effect.read_text().count("Replay") == 1
     assert "| x | helping | 50% |" in effect.read_text()
+
+
+def test_mixed_state_skips_prefix_and_incomplete_rows(tmp_path):
+    rows = [
+        {"kind": "prefix", "case": "case-1", "slug": "x", "arm": "without",
+         "ts": "2026-10-09T00:00:00+00:00", "violation": True},
+        {},
+        {"scenario": "incomplete", "slug": "x"},
+        {"ts": "2026-10-08T00:00:00+00:00", "invocation": "a", "scenario": "s",
+         "slug": "x", "rules_sha256": "sha", "violation": False},
+    ]
+    replay.STATE.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    history = replay.read_rows()
+    body = replay.render_report(history, "a")
+    assert "| s | sha | latest | 0 / 1 | 0% |" in body
+    assert "case-1" not in body and "incomplete" not in body
+    assert replay.latest_rates(history) == {"x": "0%"}
+    assert not replay.replay_due(history, "sha", "2026-10-08T00:00:00+00:00")
 
 
 def test_weekly_due(tmp_path):

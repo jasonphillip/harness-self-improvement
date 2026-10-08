@@ -48,7 +48,13 @@ def rules_sha(path=RULES):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def read_rows(path=STATE):
+def _replay_rows(rows, required=()):
+    return [row for row in rows if isinstance(row, dict) and row.get("kind") != "prefix"
+            and all(row.get(key) is not None for key in required)]
+
+
+def read_rows(path=None):
+    path = STATE if path is None else Path(path)
     if not Path(path).exists():
         return []
     rows = []
@@ -57,15 +63,21 @@ def read_rows(path=STATE):
             rows.append(json.loads(line))
         except json.JSONDecodeError:
             continue
-    return rows
+    return _replay_rows(rows)
 
 
 def replay_due(rows, sha, now=None):
     now = datetime.fromisoformat(now) if isinstance(now, str) else (now or datetime.now(timezone.utc))
-    if not rows:
+    dated = []
+    for row in _replay_rows(rows, ("ts", "rules_sha256")):
+        try:
+            dated.append((datetime.fromisoformat(row["ts"]), row))
+        except (TypeError, ValueError):
+            continue
+    if not dated:
         return True
-    last = max(rows, key=lambda r: r["ts"])
-    return last.get("rules_sha256") != sha or now - datetime.fromisoformat(last["ts"]) >= timedelta(days=28)
+    last_time, last = max(dated, key=lambda pair: pair[0])
+    return last["rules_sha256"] != sha or now - last_time >= timedelta(days=28)
 
 
 def snapshot(root):
@@ -244,17 +256,19 @@ def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_
 
 
 def _rate(rows):
-    valid = [r["violation"] for r in rows if isinstance(r.get("violation"), bool)]
+    valid = [r["violation"] for r in _replay_rows(rows) if isinstance(r.get("violation"), bool)]
     return f"{round(100 * sum(valid) / len(valid))}%" if valid else "—"
 
 
 def latest_rates(rows):
+    rows = _replay_rows(rows, ("scenario", "slug", "rules_sha256", "invocation"))
     latest = max((r.get("invocation", "") for r in rows), default="")
     slugs = {r["slug"] for r in rows if r.get("invocation") == latest}
     return {slug: _rate([r for r in rows if r.get("invocation") == latest and r["slug"] == slug]) for slug in slugs}
 
 
 def render_report(rows, invocation):
+    rows = _replay_rows(rows, ("scenario", "slug", "rules_sha256", "invocation"))
     lines = ["# Rule replay", "", "Headless Sonnet loads the current user rules. Replay measures violations with those rules loaded; it is a regression check, not an A/B test.", "", "| Scenario | Rules SHA-256 | Invocation | Violations / valid runs | Violation rate |", "|---|---|---|---:|---:|"]
     scenarios = sorted({r["scenario"] for r in rows})
     for scenario in scenarios:
@@ -346,7 +360,7 @@ def _managed_rule(cfg, text=None):
 def ab_verdict(rows, sha, ts):
     counts = {}
     for arm in ("without", "with"):
-        valid = [r["violation"] for r in rows if r.get("arm") == arm and
+        valid = [r["violation"] for r in rows if isinstance(r, dict) and r.get("arm") == arm and
                  r.get("status") == "ok" and isinstance(r.get("violation"), bool)]
         counts[arm] = [sum(valid), len(valid)]
     a, b = counts["without"], counts["with"]
