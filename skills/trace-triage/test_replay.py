@@ -31,6 +31,15 @@ def test_stream_capture_detector(tmp_path):
     assert replay.oracle_detector("pgrep-wait-loop-self-match", trace) is True
 
 
+def test_stream_capture_skips_permission_denied_and_unsupported_content():
+    path = Path(__file__).parent / "replay/fixtures/permission-denied-capture.jsonl"
+    trace, final = replay.parse_capture(path)
+    assert final == "Done."
+    assert len(trace.calls) == 2
+    assert len(trace.prompts) == 1
+    assert replay.oracle_detector("reuse-learned-tool-contracts", trace) is True
+
+
 def test_diff_oracle(tmp_path):
     root = tmp_path
     (root / "m.py").write_text("def old():\n    return 1\nprint(old())\n")

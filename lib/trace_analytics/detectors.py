@@ -74,8 +74,12 @@ def parse_trace(path: Path) -> SessionTrace:
             session.project = str(row.get("cwd") or session.project)
             session.version = str(row.get("version") or session.version)
             session.timestamp = str(row.get("timestamp") or session.timestamp)
-            msg = row.get("message") or {}
+            msg = row.get("message")
+            if not isinstance(msg, dict):
+                continue
             content = msg.get("content")
+            if not isinstance(content, (str, list)):
+                continue
             if row.get("type") == "assistant":
                 session.model = str(msg.get("model") or session.model)
                 message_id = str(msg.get("id") or row.get("uuid") or "")
