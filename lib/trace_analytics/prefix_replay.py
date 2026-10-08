@@ -152,6 +152,15 @@ def cited_sessions(slug: str, wiki=None) -> dict[str, str | None]:
 
 def select_judged_cases(slug, count, max_tokens, live=LIVE, archive=ARCHIVE):
     cited = cited_sessions(slug)
+    try:
+        recorded = json.loads(replay.LEDGER.read_text(encoding="utf-8")).get(slug, {}).get("cases", [])
+    except (OSError, ValueError):
+        recorded = []
+    turns = {case["session"].lower(): case["turn"] for case in recorded
+             if isinstance(case, dict) and isinstance(case.get("session"), str)
+             and type(case.get("turn")) is int and case["turn"] > 0}
+    for session in turns:
+        cited.setdefault(session, None)
     if not cited:
         return []
     kind = behaviour_judge.selector(slug)
@@ -177,7 +186,8 @@ def select_judged_cases(slug, count, max_tokens, live=LIVE, archive=ARCHIVE):
                 break
             total += len(line)
             max_index = position + 1
-        index = behaviour_judge.cut_index(rows, kind, cited[key], max_index=max_index)
+        turn = next((number for session, number in turns.items() if path.stem.lower().startswith(session)), None)
+        index = behaviour_judge.cut_index(rows, kind, cited[key], max_index=max_index, turn=turn)
         if index is None:
             continue
         prefix = lines[:index]

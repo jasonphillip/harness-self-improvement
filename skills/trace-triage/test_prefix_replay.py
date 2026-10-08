@@ -42,6 +42,25 @@ def test_select_private_missing_cwd_and_prefix_boundary(tmp_path):
     assert all(r["timestamp"] != "2026-10-01T00:03:00Z" for r in rows)
 
 
+def test_judged_case_cuts_inside_cited_turn(tmp_path, monkeypatch):
+    from lib.trace_analytics import behaviour_judge
+    live, project = tmp_path / "live", tmp_path / "work"
+    live.mkdir(); project.mkdir()
+    rows = [_row("user", "abcdef12", "1", "First", cwd=project),
+            _row("assistant", "abcdef12", "2", [{"type": "text", "text": "Violation"}], cwd=project),
+            _row("user", "abcdef12", "3", "Second", cwd=project),
+            _row("assistant", "abcdef12", "4", [{"type": "text", "text": "Unrelated"}], cwd=project)]
+    (live / "abcdef12.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(json.dumps({"verify-before-definitive-claim": {"cases": [{"session": "abcdef12", "turn": 1}]}}))
+    monkeypatch.setattr(replay, "LEDGER", ledger)
+    monkeypatch.setattr(prefix_replay, "cited_sessions", lambda slug: {"abcdef12": None})
+    cases = prefix_replay.select_judged_cases("verify-before-definitive-claim", 1, 10000, live, tmp_path / "none")
+    assert len(cases) == 1 and cases[0].original_reply == "Violation"
+    assert len(cases[0].prefix) == 1
+    assert behaviour_judge.turn_numbers(rows) == [1, 1, 2, 2]
+
+
 def test_fake_runner_safety_cleanup_and_oracle(tmp_path, monkeypatch):
     cfg, live, cwd = tmp_path / "cfg", tmp_path / "live", tmp_path / "work"
     cfg.mkdir(); cwd.mkdir()

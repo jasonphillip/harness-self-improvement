@@ -69,6 +69,14 @@ def test_calibration_shapes_and_gate(tmp_path):
     assert behaviour_judge.admitted("final-reply", path)
 
 
+def test_judge_error_is_reported_and_excluded():
+    rows = [{"selector": "final-reply", "judge": None, "judge_error": "judge-error", "label": True},
+            {"selector": "final-reply", "judge": {"violated": True}, "label": True},
+            {"selector": "final-reply", "judge": {"violated": False}, "label": False}]
+    stats = behaviour_judge.calibration_stats(rows)["final-reply"]
+    assert stats == {"precision": 1.0, "recall": 1.0, "labeled": 3, "errors": 1}
+
+
 def test_weekly_budget(tmp_path, monkeypatch):
     monkeypatch.setenv("TRACE_WEEKLY_BUDGET", "1")
     path = tmp_path / "budget.json"

@@ -63,7 +63,26 @@ def _date(value):
         return None
 
 
-def cut_index(rows, kind, cited_at=None, max_index=None):
+def turn_numbers(rows):
+    """Assign transcript lines the same turn numbers as digest._parse."""
+    from .digest import _prompt_text, classify_user_text
+    numbers = []
+    turn = 0
+    for row in rows:
+        if row.get("type") == "user":
+            content = row.get("message", {}).get("content")
+            blocks = content if isinstance(content, list) else []
+            tool_result = any(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks)
+            if not tool_result and "toolUseResult" not in row and not row.get("isMeta"):
+                if classify_user_text(_prompt_text(content)) is not None:
+                    turn += 1
+        if row.get("type") == "assistant" and turn == 0:
+            turn = 1
+        numbers.append(turn)
+    return numbers
+
+
+def candidate_indices(rows, kind):
     matches = []
     seen_request = False
     after_error = False
@@ -87,6 +106,14 @@ def cut_index(rows, kind, cited_at=None, max_index=None):
             after_error = False
         elif kind == "final-reply" and not tools and any(b.get("type") == "text" for b in _blocks(row) if isinstance(b, dict)):
             matches.append(i)
+    return matches
+
+
+def cut_index(rows, kind, cited_at=None, max_index=None, turn=None):
+    matches = candidate_indices(rows, kind)
+    if turn is not None:
+        numbers = turn_numbers(rows)
+        matches = [i for i in matches if numbers[i] == turn]
     if max_index is not None:
         matches = [i for i in matches if i <= max_index]
     if not matches:
@@ -250,11 +277,14 @@ def calibration_stats(rows):
     result = {}
     for kind in KINDS:
         subset = [r for r in rows if r.get("selector") == kind and type(r.get("label")) is bool]
-        tp = sum(r.get("judge", {}).get("violated") is True and r["label"] for r in subset)
-        fp = sum(r.get("judge", {}).get("violated") is True and not r["label"] for r in subset)
-        fn = sum(r.get("judge", {}).get("violated") is False and r["label"] for r in subset)
+        errors = sum(not isinstance(r.get("judge"), dict) or type(r["judge"].get("violated")) is not bool for r in subset)
+        valid = [r for r in subset if isinstance(r.get("judge"), dict) and type(r["judge"].get("violated")) is bool]
+        tp = sum(r["judge"]["violated"] is True and r["label"] for r in valid)
+        fp = sum(r["judge"]["violated"] is True and not r["label"] for r in valid)
+        fn = sum(r["judge"]["violated"] is False and r["label"] for r in valid)
         result[kind] = {"precision": tp / (tp + fp) if tp + fp else None,
-                        "recall": tp / (tp + fn) if tp + fn else None, "labeled": len(subset)}
+                        "recall": tp / (tp + fn) if tp + fn else None, "labeled": len(subset),
+                        "errors": errors}
     return result
 
 

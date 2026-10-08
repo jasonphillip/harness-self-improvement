@@ -29,6 +29,7 @@ _SLUG_IN_TITLE_RX = re.compile(r"\(\s*slug:\s*([a-z0-9][a-z0-9-]*)\s*\)", re.I)
 _SLUGIFY_RX = re.compile(r"[^a-z0-9]+")
 _CONFIDENCE = {"low": 0, "medium": 1, "high": 2}
 _SESSION_ID_RX = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})(?![0-9a-f])", re.I)
+_CASE_RX = re.compile(r"\bsession\s+((?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}))\s+turn\s+([1-9][0-9]*)\b", re.I)
 _SOURCE_DATE_RX = re.compile(r"(?:triage|backfill)-(\d{4}-\d{2}-\d{2})")
 SCENARIOS = Path(__file__).resolve().parents[1] / "replay/scenarios"
 
@@ -75,6 +76,26 @@ def extract_auto_apply_items(text: str) -> list[tuple[str, str, str]]:
 def sanitize_rule(rule: str) -> str:
     rule = " ".join(rule.replace("`", "").split()).lstrip("#-* ")
     return rule[:240].rstrip()
+
+
+def parse_cases(body: str) -> list[dict]:
+    cases = []
+    for session, turn in _CASE_RX.findall(body):
+        case = {"session": session.lower(), "turn": int(turn)}
+        if case not in cases:
+            cases.append(case)
+    return cases
+
+
+def merge_cases(old: list, new: list) -> list[dict]:
+    """Retain the latest ten distinct moments, preserving extra location fields."""
+    result = []
+    for case in [*old, *new]:
+        if not isinstance(case, dict) or not isinstance(case.get("session"), str) or type(case.get("turn")) is not int:
+            continue
+        result = [item for item in result if (item["session"], item["turn"]) != (case["session"], case["turn"])]
+        result.append(case)
+    return result[-10:]
 
 
 def parse_meta(body: str) -> dict:
@@ -334,6 +355,9 @@ def main(argv=None) -> int:
                             "promoted_date": None, "state": "reference", "detector": None,
                             "precision": None, "effect": None}
         row = ledger[slug]
+        parsed_cases = parse_cases(body)
+        if parsed_cases or "cases" in row:
+            row["cases"] = merge_cases(row.get("cases", []), parsed_cases)
         if is_private_session(body) or is_private_session({
                 "project": project_match.group(1) if project_match else None,
                 "path": repo_match.group(1) if repo_match else None}):

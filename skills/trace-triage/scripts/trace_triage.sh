@@ -290,7 +290,10 @@ universal = applies in any project; paths = applies only when matching files are
 globs); reference = useful background, not a rule. Use paths=- when no globs apply.
 rule = one imperative sentence, 30 words or fewer, no markdown.
 Cite an existing slug only when the failure is the same failure. Otherwise create a new slug.
-In each AUTO-APPLY-SAFE block, list the distinct session IDs as `Sessions: id1, id2, id3`.
+In each AUTO-APPLY-SAFE block, cite each lesson's exact evidence as
+`session <id8 or full id> turn <N>` using the digest's `## Turn N` headings.
+Keep `Sessions: id1, id2, id3` for distinct-session counting, and put the
+turn citations on an `Evidence:` line in that same lesson block.
 For each cited Codex session, add `harness: codex` and `repo: <project path>` to its lesson block.
 When sources mix Claude and Codex, list the Claude session IDs separately as `Claude sessions:`.
 Codex-only lessons target the repo AGENTS.md through the decision queue.

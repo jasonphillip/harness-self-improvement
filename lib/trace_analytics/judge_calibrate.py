@@ -102,6 +102,72 @@ def build(n=20, *, live=None, archive=None, out=ITEMS, runner=None):
     return len(items)
 
 
+def build_from_located(n=20, *, live=None, archive=None, log=None, out=ITEMS):
+    """Pair located violations with already judged negatives from their sessions."""
+    from . import trace_locate
+    if n < 1 or n > 20:
+        raise ValueError("n must be 1..20")
+    ledger = json.loads(replay.LEDGER.read_text(encoding="utf-8"))
+    entries = [json.loads(line) for line in Path(log or trace_locate.LOG).read_text(encoding="utf-8").splitlines()]
+    positive = []
+    for slug, row in ledger.items():
+        for case in row.get("cases", []):
+            if case.get("located_by") == "judge":
+                match = next((e for e in reversed(entries) if e.get("slug") == slug
+                              and e.get("session") == case.get("session") and e.get("turn") == case.get("turn")
+                              and e.get("violated") is True), None)
+                if match and match not in positive:
+                    positive.append(match)
+    positive = positive[-n:]
+    if len(positive) != n:
+        raise ValueError("insufficient located positives")
+    sessions = {(e["slug"], e["session"]) for e in positive}
+    negatives = []
+    for entry in reversed(entries):
+        if entry.get("violated") is False and (entry.get("slug"), entry.get("session")) in sessions:
+            if (entry.get("slug"), entry.get("session"), entry.get("line")) not in {
+                    (e.get("slug"), e.get("session"), e.get("line")) for e in negatives}:
+                negatives.append(entry)
+            if len(negatives) == n:
+                break
+    if len(negatives) != n:
+        raise ValueError("insufficient judged negatives in located sessions")
+    wanted = {(e["slug"], e["session"]) for e in positive + negatives}
+    source = {}
+    for path in prefix_replay._sources(Path(live or prefix_replay.LIVE), Path(archive or prefix_replay.ARCHIVE)):
+        if not any(path.stem == sid for _, sid in wanted) or path.stem in source:
+            continue
+        if is_private_session(path) or "subagents" in path.parts or path.name.startswith("agent-"):
+            continue
+        project = prefix_replay._project_header(path)
+        if project is None or is_private_session(project) or is_private_session(project.resolve()):
+            continue
+        try:
+            source[path.stem] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        except (OSError, ValueError):
+            continue
+    items = []
+    for entry in positive + negatives:
+        slug, sid = entry["slug"], entry["session"]
+        rows = source.get(sid)
+        index = entry.get("line", 0) - 1
+        if rows is None or not 0 <= index < len(rows) or index not in behaviour_judge.candidate_indices(rows, behaviour_judge.selector(slug)):
+            raise ValueError("located moment no longer matches transcript")
+        user = next((behaviour_judge.text_of(r) for r in reversed(rows[:index])
+                     if r.get("type") == "user" and behaviour_judge.text_of(r)), "")
+        items.append({"id": hashlib.sha256(f"{slug}:{sid}:{index}".encode()).hexdigest()[:16],
+                      "slug": slug, "selector": behaviour_judge.selector(slug),
+                      "cited": entry["violated"], "rule": ledger[slug]["rule"],
+                      "user": user[:2000], "reply": behaviour_judge.observation([rows[index]])[:3500],
+                      "judge": {"violated": entry["violated"]}, "judge_error": None, "label": None})
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.touch(mode=0o600, exist_ok=True)
+    os.chmod(out, 0o600)
+    out.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items), encoding="utf-8")
+    return len(items)
+
+
 def store_labeled(path, out=behaviour_judge.CALIBRATION):
     rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
     if not rows or any(type(row.get("label")) is not bool or row.get("selector") not in behaviour_judge.KINDS for row in rows):
@@ -117,12 +183,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="trace-triage judge-calibrate")
     parser.add_argument("--n", type=int, default=20)
     parser.add_argument("--labeled", type=Path)
+    parser.add_argument("--from-located", action="store_true")
     args = parser.parse_args(argv)
     if args.labeled:
         result = store_labeled(args.labeled)
         print(f"judge-calibrate: stored {sum(x['labeled'] for x in result['selectors'].values())} labels")
     else:
-        print(f"judge-calibrate: built {build(args.n)} items at {ITEMS}")
+        count = build_from_located(args.n) if args.from_located else build(args.n)
+        print(f"judge-calibrate: built {count} items at {ITEMS}")
     return 0
 
 

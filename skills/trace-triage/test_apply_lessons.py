@@ -63,6 +63,17 @@ def test_meta_parsing(tmp_path):
                                      "present": True}
 
 
+def test_turn_cases_deduplicate_and_keep_latest(tmp_path):
+    wiki = tmp_path / "wiki"
+    first = item() + "Evidence: session abcdef12 turn 2; session abcdef12 turn 2; session deadbeef turn 4\n"
+    run(wiki, report(tmp_path, first))
+    assert ledger(wiki)["check-errors"]["cases"] == [
+        {"session": "abcdef12", "turn": 2}, {"session": "deadbeef", "turn": 4}]
+    second = item() + "Evidence: " + "; ".join(f"session abcdef12 turn {n}" for n in range(3, 14))
+    run(wiki, report(tmp_path, second, "triage-2026-10-02.md"))
+    assert [c["turn"] for c in ledger(wiki)["check-errors"]["cases"]] == list(range(4, 14))
+
+
 def test_low_skipped(tmp_path):
     wiki = tmp_path / "wiki"
     result = run(wiki, report(tmp_path, item(confidence="low")))

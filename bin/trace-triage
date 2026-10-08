@@ -34,6 +34,11 @@ case "${1:-}" in
     shift
     cd "$REPO"
     exec "$PY" -m lib.trace_analytics.judge_calibrate "$@" ;;
+  locate)
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    shift
+    cd "$REPO"
+    exec "$PY" -m lib.trace_analytics.trace_locate "$@" ;;
   effect|detector-sample|detector-precision|detector-migrate|claude-md-history)
     PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
     exec "$PY" "$REPO/skills/trace-triage/scripts/rule_effect_cli.py" "$@" ;;
