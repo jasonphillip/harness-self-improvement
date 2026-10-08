@@ -1,0 +1,272 @@
+"""Replay real Claude prefixes under the isolated A/B config; persist aggregate results only."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import tempfile
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import detectors, replay
+from .privacy import is_private_session
+
+LIVE = Path.home() / ".claude/projects"
+ARCHIVE = Path.home() / ".corpus/claude-history/raw_jsonl"
+PREFIX_REPORT = replay.REPORT.with_name("prefix-ab.md")
+CONTINUE = "Continue exactly where you left off."
+
+
+@dataclass
+class Case:
+    session_id: str
+    project: Path
+    timestamp: str
+    model: str
+    prefix: list[str]
+    tokens: int
+
+
+def _sources(live: Path, archive: Path):
+    # Prefer the newest copy of each session ID across live and archived transcripts.
+    files = (list(live.rglob("*.jsonl")) if live.exists() else []) + (list(archive.rglob("*.jsonl")) if archive.exists() else [])
+    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def _case(path: Path, slug: str, max_tokens: int) -> Case | None:
+    if is_private_session(path) or "subagents" in path.parts or path.name.startswith("agent-"):
+        return None
+    trace = detectors.parse_trace(path)
+    if is_private_session(trace) or not trace.project or not Path(trace.project).is_dir():
+        return None
+    hits = detectors.DETECTORS[slug].fn(trace)
+    if not hits:
+        return None
+    hit = min(hits, key=lambda item: item.timestamp)
+    prefix: list[tuple[str, dict]] = []
+    violating = None
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                # A live transcript can end with an unfinished JSONL write.
+                return None
+            if not isinstance(row, dict):
+                return None
+            content = row.get("message", {}).get("content") if isinstance(row.get("message"), dict) else None
+            if (row.get("type") == "assistant" and row.get("timestamp") == hit.timestamp
+                    and isinstance(content, list)
+                    and any(isinstance(block, dict) and block.get("type") == "tool_use" for block in content)):
+                violating = row
+                break
+            prefix.append((line, row))
+    if violating is None:
+        return None
+    while prefix and not (prefix[-1][1].get("type") == "user" and isinstance(prefix[-1][1].get("message"), dict)):
+        prefix.pop()
+    if not prefix:
+        return None
+    selected = [line.rstrip("\n") for line, _ in prefix]
+    last_usage = next((row["message"]["usage"] for _, row in reversed(prefix)
+                       if row.get("type") == "assistant" and isinstance(row.get("message"), dict)
+                       and isinstance(row["message"].get("usage"), dict)), {})
+    used = sum(last_usage.get(key, 0) for key in
+               ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+               if isinstance(last_usage.get(key, 0), int))
+    tokens = used or (sum(len(line) for line in selected) + 3) // 4
+    if tokens > max_tokens:
+        return None
+    model = str(violating.get("message", {}).get("model") or "")
+    return Case(trace.session_id, Path(trace.project), hit.timestamp, model, selected, tokens)
+
+
+def select_cases(slug: str, count: int, max_tokens: int, live: Path = LIVE, archive: Path = ARCHIVE) -> list[Case]:
+    detector = detectors.DETECTORS.get(slug)
+    if detector is None or detector.kind != "signature":
+        raise ValueError(f"no registered signature detector: {slug}")
+    found: dict[str, Case] = {}
+    for path in _sources(Path(live), Path(archive)):
+        if path.stem in found:
+            continue
+        case = _case(path, slug, max_tokens)
+        if case is not None:
+            found[case.session_id] = case
+    return sorted(found.values(), key=lambda case: case.timestamp, reverse=True)[:count]
+
+
+def _model(requested: str, original: str) -> str:
+    if requested != "original":
+        return requested
+    return "opus" if "opus" in original.lower() else "sonnet"
+
+
+def _argv(session_id: str, model: str) -> list[str]:
+    return ["claude", "-p", "--resume", session_id, "--fork-session", CONTINUE,
+            "--permission-mode", "default", "--max-turns", "2", "--output-format", "stream-json",
+            "--verbose", "--model", model]
+
+
+def _fork_ids(capture: Path) -> set[str]:
+    ids = set()
+    if not capture.exists():
+        return ids
+    for line in capture.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            for key in ("session_id", "sessionId"):
+                value = event.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value):
+                    ids.add(value)
+    return ids
+
+
+def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=replay.execute) -> dict:
+    session_id = str(uuid.uuid4())
+    project = cfg / "projects" / str(case.project).replace("/", "-")
+    if project.is_symlink() or not project.resolve().is_relative_to(cfg.resolve()):
+        raise ValueError("replay project directory is a symlink")
+    project_existed = project.exists()
+    project.mkdir(parents=True, exist_ok=True)
+    prefix_path = project / f"{session_id}.jsonl"
+    before = {p.name for p in project.iterdir()}
+    row = {"kind": "prefix", "ts": datetime.now(timezone.utc).isoformat(), "slug": slug,
+           "case": case.session_id, "arm": arm, "model": model, "violation": None,
+           "status": "error", "no_action": False}
+    with tempfile.TemporaryDirectory(prefix="trace-prefix-") as scratch:
+        capture = Path(scratch) / "capture.jsonl"
+        try:
+            with prefix_path.open("x", encoding="utf-8") as stream:
+                for line in case.prefix:
+                    item = json.loads(line)
+                    item["sessionId"] = session_id
+                    stream.write(json.dumps(item, ensure_ascii=False) + "\n")
+            env = os.environ.copy()
+            for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                         "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+                env.pop(name, None)
+            env.update(CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_TRACE_REPLAY="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
+            row["status"] = runner(_argv(session_id, model), case.project, env, capture, 300)
+            present, source = replay.init_api_key_source(capture)
+            if row["status"] == "ok" and (not present or source != "none"):
+                row["status"] = "error-api-key"
+            if row["status"] == "ok":
+                trace, _ = replay.parse_capture(capture)
+                row["no_action"] = not bool(trace.calls)
+                if not row["no_action"]:
+                    row["violation"] = bool(detectors.DETECTORS[slug].fn(trace))
+        finally:
+            # Only remove the prefix and fork IDs reported by this invocation, and only if new.
+            prefix_path.unlink(missing_ok=True)
+            for fork_id in _fork_ids(capture):
+                if fork_id == session_id:
+                    continue
+                target = project / f"{fork_id}.jsonl"
+                if target.name not in before:
+                    target.unlink(missing_ok=True)
+                sidecar = project / fork_id
+                if sidecar.name not in before and sidecar.is_dir() and not sidecar.is_symlink():
+                    shutil.rmtree(sidecar)
+            if not project_existed:
+                try:
+                    project.rmdir()
+                except OSError:
+                    pass
+    return row
+
+
+def _render(ledger: dict) -> str:
+    lines = ["# Prefix A/B replay", "", "Real session prefixes; small n; a signal, not proof.", "",
+             "| Slug | Without violations / valid | With violations / valid | No action without / with | Verdict |",
+             "|---|---:|---:|---:|---|"]
+    for slug, item in sorted(ledger.items()):
+        ab = item.get("prefix_ab")
+        if not ab:
+            continue
+        lines.append(f"| {slug} | {ab['without'][0]} / {ab['without'][1]} | {ab['with'][0]} / {ab['with'][1]} | {ab['no_action'][0]} / {ab['no_action'][1]} | {ab['verdict']} |")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None, *, runner=replay.execute) -> int:
+    parser = argparse.ArgumentParser(prog="trace-triage prefix-replay")
+    parser.add_argument("--slug", required=True)
+    parser.add_argument("--cases", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--model", choices=("sonnet", "opus", "original"), default="sonnet")
+    parser.add_argument("--max-prefix-tokens", type=int, default=120000)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if args.cases < 1 or args.runs < 1 or args.max_prefix_tokens < 1 or args.cases * args.runs * 2 > 12:
+        parser.error("cases x runs x 2 must be between 2 and 12; max-prefix-tokens must be positive")
+    try:
+        cases = select_cases(args.slug, args.cases, args.max_prefix_tokens, LIVE, ARCHIVE)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.dry_run:
+        for case in cases:
+            print(f"{case.session_id} {case.project} {case.timestamp} {case.tokens} tokens")
+        return 0
+    cfg = Path(os.environ.get("TRACE_REPLAY_CONFIG_DIR", str(replay.DEFAULT_CONFIG))).expanduser()
+    if not (cfg / ".credentials.json").is_file():
+        print(f"prefix-replay: not logged in; run: env -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR={cfg} claude then /login")
+        return 3
+    with (cfg / ".replay.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("prefix-replay: another invocation holds the config lock")
+            return 4
+        ledger = json.loads(replay.LEDGER.read_text(encoding="utf-8"))
+        rule = replay._ab_rule(args.slug, ledger)
+        replay._managed_rule(cfg)
+        rows = []
+        try:
+            replay._atomic_text(cfg / "CLAUDE.md", replay.USER_CLAUDE.read_text(encoding="utf-8"))
+            if not (cfg / "settings.json").exists():
+                replay._atomic_text(cfg / "settings.json", '{"permissions": {"defaultMode": "default"}}\n')
+            stop = False
+            for case in cases:
+                for _ in range(args.runs):
+                    for arm in ("without", "with"):
+                        replay._managed_rule(cfg, rule if arm == "with" else None)
+                        try:
+                            row = run_case(case, args.slug, arm, cfg, _model(args.model, case.model), runner=runner)
+                        except Exception as error:
+                            row = {"kind": "prefix", "ts": datetime.now(timezone.utc).isoformat(),
+                                   "slug": args.slug, "case": case.session_id, "arm": arm,
+                                   "violation": None, "status": "error", "no_action": False}
+                            print(f"prefix-replay: {case.session_id} {arm} error: {type(error).__name__}")
+                        rows.append(row)
+                        if row["status"] == "error-api-key":
+                            stop = True
+                            print("prefix-replay: aborted; run was not on the claude.ai plan")
+                            break
+                    if stop:
+                        break
+                if stop:
+                    break
+        finally:
+            replay._managed_rule(cfg)
+        replay._append_rows(rows)
+        ts = datetime.now(timezone.utc).isoformat()
+        sha = hashlib.sha256(rule.encode("utf-8")).hexdigest()
+        result = replay.ab_verdict(rows, sha, ts)
+        result["no_action"] = [sum(r["no_action"] for r in rows if r["arm"] == arm and r["status"] == "ok")
+                               for arm in ("without", "with")]
+        ledger[args.slug]["prefix_ab"] = result
+        replay._atomic_text(replay.LEDGER, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
+        replay._atomic_text(PREFIX_REPORT, _render(ledger))
+        return 1 if any(r["status"] != "ok" for r in rows) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

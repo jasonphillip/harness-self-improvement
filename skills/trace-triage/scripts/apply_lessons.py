@@ -145,22 +145,36 @@ def scenario_slugs(directory: Path) -> set[str]:
     return slugs
 
 
+def archive_only(row: dict) -> bool:
+    sources = row.get("sources", [])
+    return bool(sources) and all(source.startswith("archive-") for source in sources)
+
+
 def ab_reason(row: dict, slug: str, scenarios: set[str]) -> str | None:
-    if slug not in scenarios:
+    if slug not in scenarios and not isinstance(row.get("prefix_ab"), dict):
         return "needs scenario"
-    ab = row.get("ab")
-    if not isinstance(ab, dict):
-        return "awaiting A/B"
     try:
         changed = datetime.fromisoformat(row.get("rule_changed_at") or row["first_seen"])
-        tested = datetime.fromisoformat(ab["ts"])
         changed = changed.replace(tzinfo=changed.tzinfo or timezone.utc)
-        tested = tested.replace(tzinfo=tested.tzinfo or timezone.utc)
-        if tested < changed:
-            return "awaiting A/B"
     except (ValueError, TypeError, KeyError):
         return "awaiting A/B"
-    return None if ab.get("verdict") == "helps" else f"A/B: {ab.get('verdict', 'unclear')}"
+    valid = []
+    for key in ("ab", "prefix_ab"):
+        result = row.get(key)
+        if not isinstance(result, dict):
+            continue
+        try:
+            tested = datetime.fromisoformat(result["ts"])
+            tested = tested.replace(tzinfo=tested.tzinfo or timezone.utc)
+        except (ValueError, TypeError, KeyError):
+            continue
+        if tested >= changed:
+            valid.append(result)
+    if any(result.get("verdict") == "helps" for result in valid):
+        return None
+    if not valid:
+        return "awaiting A/B"
+    return f"A/B: {valid[-1].get('verdict', 'unclear')}"
 
 
 def is_evictable(row: dict, today: str) -> bool:
@@ -381,6 +395,8 @@ def main(argv=None) -> int:
             row.pop("pending_reason", None)
         elif archive_source:
             row["pending_reason"] = ab_reason(row, slug, scenarios) or "awaiting A/B"
+        elif archive_only(row) and (reason := ab_reason(row, slug, scenarios)):
+            row["pending_reason"] = reason
         elif not a.no_ab_gate and (reason := ab_reason(row, slug, scenarios)):
             row["pending_reason"] = reason
         elif not archive_source and row["scope"] == "paths" and (not row["evicted"] or slug in grew):
@@ -394,7 +410,9 @@ def main(argv=None) -> int:
     universal_count = sum(row["promoted"] and row["scope"] == "universal" for row in ledger.values())
     candidates = sorted((slug for slug, row in ledger.items()
                          if row["state"] == "pending" and row["scope"] == "universal" and row["rule"]
-                         and not archive_source and (a.no_ab_gate or ab_reason(row, slug, scenarios) is None)
+                         and not archive_source
+                         and ((a.no_ab_gate and not archive_only(row))
+                              or ab_reason(row, slug, scenarios) is None)
                          and (row["confidence"] == "high" or row["cited"] >= 2)),
                         key=lambda slug: (ledger[slug]["first_seen"], slug))
     for index, slug in enumerate(candidates):

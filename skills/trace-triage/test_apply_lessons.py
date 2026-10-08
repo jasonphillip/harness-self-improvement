@@ -423,6 +423,31 @@ def test_migrate_real_ledger_copy_idempotently(tmp_path):
     assert (rules / "ledger.json").read_bytes() == first
 
 
+def test_archive_only_universal_needs_ab_even_without_gate(tmp_path):
+    wiki = tmp_path / "wiki"
+    path = report(tmp_path, item(slug="archive-rule"))
+    run(wiki, path)
+    rows = ledger(wiki)
+    row = rows["archive-rule"]
+    row.update(sources=["archive-2026-09", "archive-2026-10"], promoted=False,
+               promoted_date=None, state="pending")
+    ledger_file = wiki / "lessons/rules/ledger.json"
+    ledger_file.write_text(json.dumps(rows))
+    empty = report(tmp_path, "", "triage-2026-10-08.md")
+
+    run(wiki, empty)
+    pending = ledger(wiki)["archive-rule"]
+    assert pending["state"] == "pending" and not pending["promoted"]
+    assert "archive-rule" not in (wiki / "lessons/rules/universal.md").read_text()
+
+    pending["prefix_ab"] = {"verdict": "helps", "ts": f"{date.today().isoformat()}T12:00:00+00:00"}
+    ledger_file.write_text(json.dumps({"archive-rule": pending}))
+    run(wiki, empty)
+    promoted = ledger(wiki)["archive-rule"]
+    assert promoted["state"] == "promoted" and promoted["promoted"]
+    assert "archive-rule" in (wiki / "lessons/rules/universal.md").read_text()
+
+
 def test_young_rule_never_evicted_even_with_bad_effect(tmp_path):
     wiki = tmp_path / "wiki"
     first = report(tmp_path, item(slug="young"))

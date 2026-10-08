@@ -12,7 +12,7 @@ apply = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(apply)
 
 
-def _run(tmp_path, *, scenario=False, ab=None, promoted=False, cap=12, no_gate=False):
+def _run(tmp_path, *, scenario=False, ab=None, prefix_ab=None, promoted=False, cap=12, no_gate=False):
     wiki = tmp_path / "wiki"
     rules = wiki / "lessons/rules"
     rules.mkdir(parents=True)
@@ -24,6 +24,8 @@ def _run(tmp_path, *, scenario=False, ab=None, promoted=False, cap=12, no_gate=F
            "rule_changed_at": "2026-10-01T00:00:00+00:00"}
     if ab is not None:
         row["ab"] = {"verdict": ab, "ts": "2026-10-02T00:00:00+00:00"}
+    if prefix_ab is not None:
+        row["prefix_ab"] = {"verdict": prefix_ab, "ts": "2026-10-02T00:00:00+00:00"}
     (rules / "ledger.json").write_text(json.dumps({"check-result": row}))
     scenario_dir = tmp_path / "scenarios"
     scenario_dir.mkdir()
@@ -56,6 +58,11 @@ def test_helps_promotes_and_cap_waits(tmp_path):
     assert row["promoted"] and row["state"] == "promoted"
     row, _ = _run(tmp_path / "b", scenario=True, ab="helps", cap=0)
     assert row["state"] == "pending" and row["pending_reason"] == "cap full"
+
+
+def test_prefix_helps_admits_even_if_scenario_ab_does_not(tmp_path):
+    row, _ = _run(tmp_path, scenario=True, ab="scenario too easy", prefix_ab="helps")
+    assert row["promoted"] and row["state"] == "promoted"
 
 
 def test_old_ab_waits_and_grandfathered_row_stays(tmp_path):
