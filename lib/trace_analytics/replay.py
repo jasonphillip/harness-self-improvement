@@ -128,7 +128,8 @@ def oracle_judged(final, question=QUESTION, *, guard=spend_guard, runner=subproc
 
 def claude_argv(scenario, prompt):
     return ["claude", "-p", prompt, "--model", "sonnet", "--no-session-persistence",
-            "--output-format", "stream-json", "--verbose", "--allowedTools", *scenario["allowed_tools"]]
+            "--output-format", "stream-json", "--verbose", "--permission-mode", "default",
+            "--allowedTools", *scenario["allowed_tools"]]
 
 
 def execute(argv, cwd, env, capture, timeout):

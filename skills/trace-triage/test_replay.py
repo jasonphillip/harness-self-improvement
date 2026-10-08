@@ -9,6 +9,15 @@ import pytest
 from lib.trace_analytics import replay
 
 
+def test_claude_argv():
+    scenario = {"allowed_tools": ["Bash", "Read"]}
+    assert replay.claude_argv(scenario, "go") == [
+        "claude", "-p", "go", "--model", "sonnet", "--no-session-persistence",
+        "--output-format", "stream-json", "--verbose", "--permission-mode", "default",
+        "--allowedTools", "Bash", "Read",
+    ]
+
+
 def test_cap_refusal(tmp_path, capsys):
     scenarios = [{"id": str(i), "runs": 3} for i in range(6)]
     with pytest.raises(ValueError, match="15 runs"):
