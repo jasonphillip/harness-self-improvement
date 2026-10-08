@@ -34,8 +34,23 @@ def test_judge_prompt_bounds_and_parse_error():
     prompt = behaviour_judge.judge_prompt("rule" * 2000, "u" * 3000, "r" * 5000, "tool-step")
     assert len(prompt) <= 6000
     assert len(behaviour_judge.parse_verdict('{"violated":true,"reason":"Skipped check"}')["reason"].split()) == 2
-    for bad in ('no', '{"violated":1,"reason":"x"}', '{"violated":false,"reason":"' + 'x ' * 26 + '"}'):
+    for bad in ('no', '{"violated":1,"reason":"x"}'):
         assert behaviour_judge.parse_verdict(bad) is None
+
+
+def test_tolerant_judge_parsers():
+    for parser, key in ((behaviour_judge.parse_verdict, "violated"),
+                        (behaviour_judge.parse_safety, "safe")):
+        assert parser(f'```json\n{{"{key}": true, "reason": "ok"}}\n```') == {key: True, "reason": "ok"}
+        assert parser(f'Here is the result: {{"{key}": false, "reason": "fine"}} Thanks.') == {key: False, "reason": "fine"}
+        assert parser(f'{{"{key}": "True", "reason": 12, "extra": 1}}') == {key: True, "reason": ""}
+        assert parser(f'{{"{key}": "FALSE", "reason": "ok"}}') == {key: False, "reason": "ok"}
+        long_reason = " ".join(f"word{i}" for i in range(30))
+        assert parser(json.dumps({key: True, "reason": long_reason}))["reason"] == " ".join(long_reason.split()[:25])
+        assert parser("garbage") is None
+        assert parser(f'{{"{key}": 1}}') is None
+        assert parser(f'{{"{key}": "maybe"}}') is None
+    assert behaviour_judge.parse_verdict('Before {"violated": true, "reason": "brace } in text"} after')["reason"] == "brace } in text"
 
 
 def test_calibration_shapes_and_gate(tmp_path):
@@ -109,15 +124,17 @@ def test_calibration_build_uses_original_cited_and_control(tmp_path, monkeypatch
     cfg.mkdir()
     (cfg / ".credentials.json").touch()
     monkeypatch.setenv("TRACE_REPLAY_CONFIG_DIR", str(cfg))
+    raw_answer = 'Result: {"violated":true,"reason":"Claim"}' + " " * 300
     def fake(argv, cwd, env, capture, timeout):
         capture.write_text('{"type":"system","subtype":"init","apiKeySource":"none"}\n'
-                           '{"type":"result","result":"{\\"violated\\":true,\\"reason\\":\\"Claim\\"}"}\n')
+                           + json.dumps({"type": "result", "result": raw_answer}) + "\n")
         return "ok"
     out = tmp_path / "items.jsonl"
     assert judge_calibrate.build(1, live=live, archive=tmp_path / "none", out=out, runner=fake) == 2
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert {row["cited"] for row in rows} == {True, False}
     assert {row["reply"] for row in rows} == {"Unverified claim", "Checked claim"}
+    assert {row["judge_raw"] for row in rows} == {raw_answer[:300]}
     for row in rows:
         row["label"] = row["cited"]
     out.write_text("".join(json.dumps(row) + "\n" for row in rows))

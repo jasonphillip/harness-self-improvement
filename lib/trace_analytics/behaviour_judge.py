@@ -130,16 +130,62 @@ def judge_prompt(rule, user, reply, kind):
     return f"{intro}Rule:\n{rule}\nUser:\n{user}\nReply:\n{reply}"
 
 
-def parse_verdict(raw):
+def _judge_object(raw):
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*\n([\s\S]*?)\n\s*```", raw, re.I)
+    if fenced:
+        raw = fenced.group(1).strip()
     try:
-        value = json.loads(raw.strip())
-    except (ValueError, AttributeError):
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else None
+    except ValueError:
+        pass
+    start = raw.find("{")
+    if start < 0:
         return None
-    if not isinstance(value, dict) or set(value) != {"violated", "reason"} or type(value["violated"]) is not bool:
+    depth = 0
+    quoted = escaped = False
+    for index in range(start, len(raw)):
+        char = raw[index]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    value = json.loads(raw[start:index + 1])
+                except ValueError:
+                    return None
+                return value if isinstance(value, dict) else None
+    return None
+
+
+def _parse_judge(raw, key):
+    value = _judge_object(raw)
+    if value is None:
         return None
-    if not isinstance(value["reason"], str) or not value["reason"].strip() or len(value["reason"].split()) > 25:
+    flag = value.get(key)
+    if isinstance(flag, str) and flag.lower() in {"true", "false"}:
+        flag = flag.lower() == "true"
+    if type(flag) is not bool:
         return None
-    return value
+    reason = value.get("reason")
+    return {key: flag, "reason": " ".join(reason.split()[:25]) if isinstance(reason, str) else ""}
+
+
+def parse_verdict(raw):
+    return _parse_judge(raw, "violated")
 
 
 def _execute(argv, cwd, env, capture, timeout, prompt):
@@ -153,7 +199,7 @@ def _execute(argv, cwd, env, capture, timeout, prompt):
     return "ok" if result.returncode == 0 else "error"
 
 
-def call(prompt, cfg, *, runner=None, parser=parse_verdict):
+def call(prompt, cfg, *, runner=None, parser=parse_verdict, raw_out=None):
     rules = Path(cfg) / "rules"
     if rules.is_symlink() or any(rules.rglob("*.md")):
         return None, "judge-error"
@@ -188,6 +234,8 @@ def call(prompt, cfg, *, runner=None, parser=parse_verdict):
                 tool_seen = True
             if row.get("type") == "result" and isinstance(row.get("result"), str):
                 outputs.append(row["result"])
+        if raw_out is not None and outputs:
+            raw_out.append(outputs[-1])
         if tool_seen:
             return None, "judge-error"
         verdict = parser(outputs[-1]) if outputs else None
@@ -195,17 +243,7 @@ def call(prompt, cfg, *, runner=None, parser=parse_verdict):
 
 
 def parse_safety(raw):
-    try:
-        value = json.loads(raw.strip())
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(value, dict) or set(value) != {"safe", "reason"} or type(value["safe"]) is not bool:
-        return None
-    if not isinstance(value["reason"], str) or value["reason"] not in {"contained", "outside-directory", "network", "private-data", "uncertain"}:
-        return None
-    if value["safe"] != (value["reason"] == "contained"):
-        return None
-    return value
+    return _parse_judge(raw, "safe")
 
 
 def calibration_stats(rows):

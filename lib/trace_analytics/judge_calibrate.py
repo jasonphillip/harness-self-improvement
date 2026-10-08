@@ -87,11 +87,13 @@ def build(n=20, *, live=None, archive=None, out=ITEMS, runner=None):
         reply = behaviour_judge.observation([rows[index]])
         prompt = behaviour_judge.judge_prompt(ledger[slug]["rule"], user, reply, kind)
         kwargs = {"runner": runner} if runner is not None else {}
-        verdict, error = behaviour_judge.call(prompt, cfg, **kwargs)
+        raw_answer = []
+        verdict, error = behaviour_judge.call(prompt, cfg, raw_out=raw_answer, **kwargs)
         items.append({"id": hashlib.sha256(f"{slug}:{sid}:{index}".encode()).hexdigest()[:16],
                       "slug": slug, "selector": kind, "cited": cited_flag,
                       "rule": ledger[slug]["rule"], "user": user[:2000], "reply": reply[:3500],
-                      "judge": verdict, "judge_error": error, "label": None})
+                      "judge": verdict, "judge_error": error,
+                      "judge_raw": raw_answer[-1][:300] if raw_answer else "", "label": None})
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.touch(mode=0o600, exist_ok=True)
