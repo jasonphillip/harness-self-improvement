@@ -1,0 +1,11 @@
+{
+  "Monitor tool": "monitor-tool-for-background-polling",
+  "pgrep -f": "pgrep-wait-loop-self-match",
+  "pkill -f": "pgrep-wait-loop-self-match",
+  "read before edit": "reuse-learned-tool-contracts",
+  "not been read": "reuse-learned-tool-contracts",
+  "state plainly only what a command": "verify-before-definitive-claim",
+  "evidence grading": "verify-before-definitive-claim",
+  "Every Agent dispatch carries a budget": "bound-agent-fan-out",
+  "fan out only when": "bound-agent-fan-out"
+}

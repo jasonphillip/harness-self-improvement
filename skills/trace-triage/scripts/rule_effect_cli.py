@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib.trace_analytics import detectors, digest, replay, rule_effect, spend_guard, trace_sources  # noqa: E402
+from lib.trace_analytics import claude_md_history, detectors, digest, replay, rule_effect, spend_guard, trace_sources  # noqa: E402
 from lib.trace_analytics.redact import redact_prompt  # noqa: E402
 from lib.trace_analytics.privacy import is_private_session  # noqa: E402
 import archive_mine
@@ -196,6 +196,39 @@ def run_history(args) -> int:
     return 0
 
 
+def run_claude_md_history(args) -> int:
+    """Compare git introduction dates with local archive signatures and ledger citations."""
+    repo = Path(args.repo)
+    rows = claude_md_history.extract_lines(repo, args.file)
+    if not rows:
+        raise SystemExit("no added lines in git history")
+    wiki = Path(os.environ.get("TRACE_TRIAGE_WIKI", str(Path.home() / "trace-wiki")))
+    ledger = json.loads((wiki / "lessons/rules/ledger.json").read_text(encoding="utf-8"))
+    overrides = json.loads((REPO / "skills/trace-triage/claude_md_map.json").read_text(encoding="utf-8"))
+    first = min(row.day for row in rows) - timedelta(days=28)
+    last = min(date.today(), max(row.day for row in rows) + timedelta(days=28))
+    grouped = archive_mine.scan(first.strftime("%Y-%m"), last.strftime("%Y-%m"))
+    sessions = []
+    hits = {slug: set() for slug, detector in detectors.DETECTORS.items() if detector.kind == "signature"}
+    for records in grouped.values():
+        for rec in records:
+            session = (detectors.parse_trace(Path(rec.path)) if rec.harness == "claude" else
+                       detectors.parse_codex_trace(Path(rec.path)))
+            if is_private_session(session) or not session.timestamp:
+                continue
+            sessions.append(session)
+            for slug in hits:
+                if detectors.DETECTORS[slug].fn(session):
+                    hits[slug].add(session.session_id)
+    body = claude_md_history.render(rows, ledger, overrides, sessions, hits,
+                                     first.strftime("%Y-%m"), last.strftime("%Y-%m"))
+    out = Path(args.out) if args.out else wiki / "lessons/rules/claude-md-rules.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(body, encoding="utf-8")
+    print(f"claude-md-history: {len(rows)} lines, {len(sessions)} main sessions; {out}")
+    return 0
+
+
 def sample(args) -> int:
     if args.slug not in detectors.DETECTORS:
         raise SystemExit(f"unknown detector: {args.slug}")
@@ -275,13 +308,17 @@ def main(argv=None) -> int:
     precision_p.add_argument("slug")
     precision_p.add_argument("--labeled", required=True)
     migrate_p = sub.add_parser("detector-migrate")
+    md_p = sub.add_parser("claude-md-history")
+    md_p.add_argument("--file", default="host1/CLAUDE.md")
+    md_p.add_argument("--repo", default="/home/user/projects/agent-config")
+    md_p.add_argument("--out", help="Override report output path")
     for parser in (effect, sample_p, precision_p, migrate_p):
         parser.add_argument("--rules-dir", default=str(DEFAULT_RULES))
     for parser in (effect, sample_p):
         parser.add_argument("--root", action="append", type=Path)
     args = ap.parse_args(argv)
     return {"effect": run_effect, "detector-sample": sample, "detector-precision": precision,
-            "detector-migrate": migrate}[args.command](args)
+            "detector-migrate": migrate, "claude-md-history": run_claude_md_history}[args.command](args)
 
 
 if __name__ == "__main__":

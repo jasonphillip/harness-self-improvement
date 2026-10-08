@@ -29,7 +29,7 @@ case "${1:-}" in
     shift
     cd "$REPO"
     exec "$PY" -m lib.trace_analytics.prefix_replay "$@" ;;
-  effect|detector-sample|detector-precision|detector-migrate)
+  effect|detector-sample|detector-precision|detector-migrate|claude-md-history)
     PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
     exec "$PY" "$REPO/skills/trace-triage/scripts/rule_effect_cli.py" "$@" ;;
 esac
