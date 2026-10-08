@@ -283,10 +283,12 @@ def _permission_denial(block: dict) -> bool:
     return isinstance(content, str) and bool(_DENIAL.fullmatch(content.strip()))
 
 
-def _capture_events(capture: Path, case: str, arm: str) -> tuple[bool, dict | None, bool, int]:
-    """Return terminal result, first assistant message, write execution, and read count."""
+def _capture_events(capture: Path, case: str, arm: str,
+                    prefix_ids: set[str]) -> tuple[bool, list[dict], bool, int]:
+    """Return terminal result, first assistant message events, write execution, and read count."""
     terminal = False
-    first = None
+    first: list[dict] = []
+    first_id = None
     unsafe = False
     executed_readonly = 0
     calls: dict[str, tuple[str, object]] = {}
@@ -304,8 +306,15 @@ def _capture_events(capture: Path, case: str, arm: str) -> tuple[bool, dict | No
                 terminal = True
             message = event.get("message")
             content = message.get("content") if isinstance(message, dict) else None
-            if event.get("type") == "assistant" and first is None and isinstance(message, dict):
-                first = event
+            if event.get("type") == "assistant" and isinstance(message, dict):
+                message_id = message.get("id")
+                if isinstance(message_id, str) and message_id in prefix_ids:
+                    continue
+                if not first:
+                    first_id = message_id if isinstance(message_id, str) else None
+                    first.append(event)
+                elif first_id is not None and message_id == first_id:
+                    first.append(event)
             if isinstance(content, list):
                 for block in content:
                     if not isinstance(block, dict):
@@ -368,7 +377,12 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
                 env.pop(name, None)
             env.update(CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_TRACE_REPLAY="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
             row["status"] = runner(_argv(session_id, model), case.project, env, capture, 300)
-            terminal, first, unsafe, row["executed_readonly"] = _capture_events(capture, case.session_id, arm)
+            prefix_ids = {message["id"] for line in case.prefix
+                          if (item := json.loads(line)).get("type") == "assistant"
+                          and isinstance((message := item.get("message")), dict)
+                          and isinstance(message.get("id"), str)}
+            terminal, first, unsafe, row["executed_readonly"] = _capture_events(
+                capture, case.session_id, arm, prefix_ids)
             if unsafe:
                 row["status"] = "error-tool-executed"
             elif row["status"] == "error" and terminal:
@@ -377,13 +391,13 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
             if row["status"] == "ok" and (not present or source != "none"):
                 row["status"] = "error-api-key"
             if row["status"] == "ok":
-                first_content = first["message"].get("content") if first is not None else None
-                row["no_action"] = not isinstance(first_content, list) or not any(
+                row["no_action"] = not any(
                     isinstance(block, dict) and block.get("type") == "tool_use"
-                    for block in first_content)
+                    for event in first if isinstance(event["message"].get("content"), list)
+                    for block in event["message"]["content"])
                 if not row["no_action"]:
                     first_capture = Path(scratch) / "first-assistant.jsonl"
-                    first_capture.write_text(json.dumps(first) + "\n", encoding="utf-8")
+                    first_capture.write_text("".join(json.dumps(event) + "\n" for event in first), encoding="utf-8")
                     trace, _ = replay.parse_capture(first_capture)
                     row["violation"] = bool(detectors.DETECTORS[slug].fn(trace))
         finally:

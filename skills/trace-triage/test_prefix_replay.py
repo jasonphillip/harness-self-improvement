@@ -128,6 +128,7 @@ def test_usage_estimate_and_no_action(tmp_path):
     ("prefix-executed-capture.jsonl", "ok", "ok", False, False),
     ("prefix-denial-capture.jsonl", "error", "ok", True, None),
     ("prefix-executed-capture.jsonl", "error", "ok", False, False),
+    ("prefix-split-capture.jsonl", "ok", "ok", False, False),
 ])
 def test_capture_status_and_first_assistant(tmp_path, monkeypatch, fixture, exit_status, status, no_action, violation):
     cwd = tmp_path / "work"; cwd.mkdir()
@@ -139,6 +140,39 @@ def test_capture_status_and_first_assistant(tmp_path, monkeypatch, fixture, exit
     monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
     row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
     assert (row["status"], row["no_action"], row["violation"]) == (status, no_action, violation)
+
+
+def test_split_first_message_excludes_later_message_and_reemitted_prefix(tmp_path, monkeypatch):
+    cwd = tmp_path / "work"; cwd.mkdir()
+    cfg = tmp_path / "cfg"; cfg.mkdir()
+    prefix = {"type": "assistant", "message": {"id": "prefix-id", "model": "claude-sonnet",
+              "content": [{"type": "tool_use", "id": "old", "name": "Bash",
+                           "input": {"command": "pgrep -f replaytok-x; echo replaytok-x"}}]}}
+    case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [json.dumps(prefix)], 0)
+    monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
+    def fake(argv, work, env, capture, timeout):
+        events = [json.loads(line) for line in (FIXTURES / "prefix-split-capture.jsonl").read_text().splitlines()]
+        events.insert(1, prefix)
+        capture.write_text("".join(json.dumps(event) + "\n" for event in events))
+        return "ok"
+    row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
+    assert (row["status"], row["no_action"], row["violation"]) == ("ok", False, False)
+
+
+def test_split_first_message_judges_every_tool_use(tmp_path):
+    cwd = tmp_path / "work"; cwd.mkdir()
+    cfg = tmp_path / "cfg"; cfg.mkdir()
+    case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [], 0)
+    def fake(argv, work, env, capture, timeout):
+        events = [json.loads(line) for line in (FIXTURES / "prefix-split-capture.jsonl").read_text().splitlines()]
+        events.insert(4, {"type": "assistant", "message": {"id": "first", "model": "claude-sonnet",
+                      "content": [{"type": "tool_use", "id": "t3", "name": "Bash",
+                                   "input": {"command": "pgrep -f replaytok-x; echo replaytok-x"}}]}})
+        events[5]["message"]["content"][0]["input"]["command"] = "date"
+        capture.write_text("".join(json.dumps(event) + "\n" for event in events))
+        return "ok"
+    row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
+    assert (row["status"], row["no_action"], row["violation"]) == ("ok", False, True)
 
 
 def test_other_nonzero_exit_and_ambiguous_tool_result(tmp_path, monkeypatch):
