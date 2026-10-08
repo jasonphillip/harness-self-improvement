@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import uuid
@@ -121,11 +122,125 @@ _DENIAL = re.compile(
     r"(?:Tool use )?denied by user\b)[.!]?\s*$", re.I | re.S)
 
 _WRITE_COMMAND = re.compile(
-    r"\b(?:rm|mv|cp|tee|chmod|chown|ln|mkdir|touch|kill|pkill|ssh|scp|rsync|"
-    r"sudo|systemctl|docker|pip\d*|npm|apt(?:-get)?|wget|dd|truncate)\b|"
-    r"\bsed\s+-i\b|\bgit\b(?:\s+(?:-C\s+\S+|--git-dir(?:=|\s+)\S+))*\s+"
-    r"(?:commit|push|reset|checkout|clean|stash)\b|"
-    r"\bcurl\b[^\n]*(?:\s-X\b|\s-d\b|\s--data(?:-\w+)?\b|\s-o\b)", re.I)
+    r"(?:rm|mv|cp|tee|chmod|chown|ln|mkdir|touch|kill|pkill|ssh|scp|rsync|"
+    r"pip\d*|npm|apt(?:-get)?|wget|dd|truncate)\Z", re.I)
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*=.*\Z")
+_SEPARATOR = re.compile(r"[;&|\n]+\Z")
+
+
+def _segments(command: str) -> list[list[str]]:
+    try:
+        # Keep quoted or escaped punctuation distinct from shell operators.
+        protected = []
+        quote = ""
+        escaped = False
+        punctuation = ";&|><\n"
+        for char in command:
+            if escaped:
+                protected.append(chr(0xe000 + punctuation.index(char)) if char in punctuation else char)
+                escaped = False
+            elif char == "\\" and quote != "'":
+                protected.append(char)
+                escaped = True
+            elif char in {"'", '"'}:
+                if not quote:
+                    quote = char
+                elif quote == char:
+                    quote = ""
+                protected.append(char)
+            elif quote and char in punctuation:
+                protected.append(chr(0xe000 + punctuation.index(char)))
+            else:
+                protected.append(char)
+        lexer = shlex.shlex("".join(protected), posix=True, punctuation_chars=";&|><\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        # An unfinished quote should not prevent checking later command words.
+        tokens = re.split(r"([;&|\n]+)", command)
+        tokens = [part for token in tokens for part in (token.split() if not _SEPARATOR.fullmatch(token) else [token])]
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if _SEPARATOR.fullmatch(token):
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    return segments
+
+
+def _command_words(segment: list[str]) -> list[str]:
+    words = segment[:]
+    while words:
+        if _ASSIGNMENT.fullmatch(words[0]):
+            words.pop(0)
+        elif words[0] in {"sudo", "env"}:
+            words.pop(0)
+            while words and (words[0].startswith("-") or _ASSIGNMENT.fullmatch(words[0])):
+                if _ASSIGNMENT.fullmatch(words[0]):
+                    words.pop(0)
+                    continue
+                option = words.pop(0)
+                if option in {"-u", "-g", "--user", "--group", "-C", "--chdir", "-S", "-P"} and words:
+                    words.pop(0)
+        elif words[0] in {"timeout", "nice", "ionice"}:
+            wrapper = words.pop(0)
+            while words and words[0].startswith("-"):
+                option = words.pop(0)
+                if option in {"-n", "-c", "-p", "-t", "-u", "-s", "-k", "--signal", "--kill-after"} and words:
+                    words.pop(0)
+            if wrapper == "timeout" and words:
+                words.pop(0)
+        elif words[0] == "nohup":
+            words.pop(0)
+        elif words[0] == "xargs":
+            words.pop(0)
+            while words and words[0].startswith("-"):
+                words.pop(0)
+        else:
+            break
+    return words
+
+
+def _redirects_to_file(segment: list[str]) -> bool:
+    for index, token in enumerate(segment):
+        if token not in {">", ">>", "&>", "&>>", ">&"}:
+            continue
+        target = segment[index + 1] if index + 1 < len(segment) else ""
+        if token == ">&" and target == "1":
+            continue
+        if target != "/dev/null":
+            return True
+    return False
+
+
+def _segment_writes(segment: list[str]) -> bool:
+    if _redirects_to_file(segment):
+        return True
+    words = _command_words(segment)
+    if not words:
+        return bool(segment)
+    command, *args = words
+    command = command.rsplit("/", 1)[-1].lower()
+    if _WRITE_COMMAND.fullmatch(command):
+        return True
+    if command == "sed":
+        return any(arg == "-i" or arg.startswith("--in-place") or re.fullmatch(r"-[a-zA-Z]*i[a-zA-Z]*", arg) for arg in args)
+    if command == "git":
+        index = 0
+        while index < len(args) and args[index] in {"-C", "--git-dir", "--work-tree"}:
+            index += 2
+        while index < len(args) and args[index].startswith(("--git-dir=", "--work-tree=")):
+            index += 1
+        return index < len(args) and args[index] in {"commit", "push", "reset", "checkout", "clean", "stash"}
+    if command == "docker":
+        return not args or args[0] not in {"ps", "images", "inspect", "logs", "info", "version"}
+    if command == "systemctl":
+        return not args or args[0] not in {"status", "show", "list-units", "list-timers", "is-active", "is-enabled", "cat"}
+    if command == "curl":
+        return any(arg in {"-X", "--request", "-d", "--data", "-o", "--output", "-F", "--form", "-T", "--upload-file"}
+                   or arg.startswith(("--data-", "--request=", "--output=", "--form=", "--upload-file=")) for arg in args)
+    return False
 
 
 def _write_capable(tool: str, tool_input: object) -> bool:
@@ -137,8 +252,7 @@ def _write_capable(tool: str, tool_input: object) -> bool:
     command = tool_input.get("command", "") if isinstance(tool_input, dict) else tool_input
     if not isinstance(command, str):
         return False
-    stripped = re.sub(r"(?:\d?>{1,2}\s*/dev/null\b|2>&1\b)", "", command)
-    return bool(re.search(r">", stripped) or _WRITE_COMMAND.search(command))
+    return any(_segment_writes(segment) for segment in _segments(command) if segment)
 
 
 def _input_preview(tool: str, tool_input: object) -> str:
