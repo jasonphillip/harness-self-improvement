@@ -1,81 +1,235 @@
 #!/usr/bin/env python3
-"""skill-proposer — WikiSkill-style: propose skills-repo edits FROM consolidated pattern
-pages + the skill-impact ledger (never directly from raw traces). PROPOSE-ONLY: writes
-proposals to skills repo proposals/; a human (or a reviewing session) applies + records
-the outcome in SKILL-IMPACT.md.
+"""Propose skill edits from measured wiki lesson rules using local engines."""
+import json
+import re
+import sys
+import urllib.request
+from datetime import date, datetime
+from pathlib import Path
 
-Engine: local host1 endpoints only (air-gapped), tried in order — the local vLLM on :8010
-when it is up, else Ollama. Run weekly or on demand.
-"""
-import glob, json, os, sys, time, urllib.request
+ROOT = Path(__file__).resolve().parents[1]
+LESSONS = Path.home() / 'trace-wiki/lessons'
+RULES = LESSONS / 'rules'
+LEDGER = RULES / 'ledger.json'
+IMPACT = ROOT / 'SKILL-IMPACT.md'
+SKILLS = ROOT / 'skills'
+PROPOSALS = ROOT / 'proposals'
+LOGS = ROOT / 'logs/skill-proposer'
+OPEN_DATE = date(2026, 12, 2)
+VERDICTS = {'helping', 'not helping'}
+VLLM = ('http://localhost:8010/v1/chat/completions', 'qwen3-30b-a3b')
+OLLAMA = ('http://localhost:11434/api/chat', 'qwen3:14b')
 
-SKILLS = os.path.expanduser("~/projects/skills")
-PATTERNS = os.path.expanduser("~/trace-wiki/lessons/patterns")
-LEDGER = f"{SKILLS}/SKILL-IMPACT.md"
-PROPOSALS = f"{SKILLS}/proposals"
-# :8010 (local-qwen30b) is stopped unless the owner runs the local batch program — with it as the
-# only engine the unit failed every week from 2026-09-13. Ollama is the always-on fallback.
-VLLM = ("http://localhost:8010/v1/chat/completions", "qwen3-30b-a3b")
-OLLAMA = ("http://localhost:11434/api/chat", "qwen3:14b")
 
 def ask(prompt):
-    """(model text, engine name) from the first engine that answers."""
-    msgs = [{"role": "user", "content": prompt}]
+    """Return (model text, engine name) from the first local engine that answers."""
+    msgs = [{'role': 'user', 'content': prompt}]
     engines = [
-        (VLLM, {"temperature": 0.2, "max_tokens": 900,
-                "chat_template_kwargs": {"enable_thinking": False}},
-         lambda r: r["choices"][0]["message"]["content"]),
-        # native API, not /v1: num_ctx must be set or the ~7k-token prompt is truncated
-        (OLLAMA, {"stream": False, "think": False, "format": "json",
-                  "options": {"temperature": 0.2, "num_predict": 900, "num_ctx": 16384}},
-         lambda r: r["message"]["content"]),
+        (VLLM, {'temperature': 0.2, 'max_tokens': 900,
+                'chat_template_kwargs': {'enable_thinking': False}},
+         lambda r: r['choices'][0]['message']['content']),
+        (OLLAMA, {'stream': False, 'think': False, 'format': 'json',
+                  'options': {'temperature': 0.2, 'num_predict': 900, 'num_ctx': 16384}},
+         lambda r: r['message']['content']),
     ]
     for (url, model), extra, pick in engines:
-        body = json.dumps({"model": model, "messages": msgs, **extra}).encode()
-        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        body = json.dumps({'model': model, 'messages': msgs, **extra}).encode()
+        req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json'})
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
-                return pick(json.load(r)), model
-        except OSError as exc:      # URLError/HTTPError: refused, timeout, model missing
-            print(f"engine {model} @ {url}: {exc}", file=sys.stderr)
-    sys.exit("no local engine answered")
+            with urllib.request.urlopen(req, timeout=300) as response:
+                return pick(json.load(response)), model
+        except (OSError, ValueError, KeyError) as exc:
+            print(f'engine {model} @ {url}: {exc}', file=sys.stderr)
+    raise RuntimeError('no local engine answered')
 
-def read_all(pattern, cap):
-    txt = ""
-    for f in sorted(glob.glob(pattern)):
-        txt += f"\n\n=== {os.path.basename(f)} ===\n" + open(f, errors="replace").read()[:3000]
-        if len(txt) > cap:
-            break
-    return txt[:cap]
+
+def eligible_rows(ledger):
+    return [row for row in ledger.values() if isinstance(row, dict)
+            and isinstance(row.get('effect'), dict)
+            and row['effect'].get('verdict') in VERDICTS]
+
+
+def gate(path=LEDGER, today=None):
+    today = today or date.today()
+    reasons = []
+    if today < OPEN_DATE:
+        reasons.append(f'date gate closed: today {today}; opens {OPEN_DATE}')
+    try:
+        with open(path, encoding='utf-8') as stream:
+            count = len(eligible_rows(json.load(stream)))
+    except (OSError, ValueError, TypeError) as exc:
+        reasons.append(f'data gate closed: cannot read ledger: {exc}')
+        return False, '; '.join(reasons)
+    if count < 3:
+        reasons.append(f'data gate closed: {count} measured verdicts; need 3')
+    if reasons:
+        return False, '; '.join(reasons)
+    return True, f'gate open: {count} measured verdicts'
+
+
+def tokens(value):
+    return set(re.findall(r'[a-z0-9]+', value.lower()))
+
+
+def jaccard(left, right):
+    a, b = tokens(left), tokens(right)
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def skill_excerpt(path):
+    lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    selected = [line for line in lines if re.match(r'^(name|description):\s*|^#{1,6}\s', line)]
+    return '\n'.join(selected)[:1800]
+
+
+def rank_skills(lesson, skills_dir):
+    query = tokens(lesson)
+    scored = []
+    for path in Path(skills_dir).glob('*/SKILL.md'):
+        excerpt = skill_excerpt(path)
+        scored.append((len(query & tokens(path.parent.name + ' ' + excerpt)), path.parent.name, excerpt))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [(name, excerpt) for _, name, excerpt in scored[:3]]
+
+
+def valid_target(name, ranked):
+    return name == 'none' or name in {skill for skill, _ in ranked}
+
+
+def rejected_items(path):
+    if not Path(path).exists():
+        return []
+    items = []
+    for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
+        cells = [cell.strip() for cell in line.strip('| ').split('|')]
+        if len(cells) >= 5 and cells[4].lower().startswith('rejected'):
+            items.append(cells[2])
+    return items
+
+
+def rule_line(line):
+    """Return normalized rule text and its optional provenance slug."""
+    match = re.search(r'\s+\(([^();]+);\s*seen\s+\d+[^)]*\)\s*$', line)
+    slug = match.group(1).strip() if match else None
+    content = line[:match.start()] if match else line
+    content = re.sub(r'^\s*(?:[-*+]\s+|\d+\.\s+)', '', content)
+    return ' '.join(content.casefold().split()), slug
+
+
+def overlap_reason(rule, existing_paths, rejected, candidate_slug=None):
+    normalized_rule, _ = rule_line(rule)
+    for path in existing_paths:
+        if Path(path).is_file():
+            for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
+                content, slug = rule_line(line)
+                name = Path(path).name
+                is_rules_file = name == 'universal.md' or (name.startswith('paths-') and name.endswith('.md'))
+                if candidate_slug is not None and is_rules_file and (
+                        slug == candidate_slug or (slug is None and content == normalized_rule)):
+                    continue
+                if jaccard(rule, content) >= 0.6:
+                    return 'already-implemented'
+    if any(jaccard(rule, item) >= 0.6 for item in rejected):
+        return 'previously-rejected'
+    return None
+
+
+def parse_answer(text):
+    start, end = text.find('{'), text.rfind('}')
+    if start < 0 or end < start:
+        raise ValueError('engine did not return JSON')
+    answer = json.loads(text[start:end + 1])
+    if not isinstance(answer, dict):
+        raise ValueError('engine answer must be an object')
+    return answer
+
+
+def run(ledger, skills_dir, lessons_dir, existing_paths, impact, proposals_dir,
+        logs_dir, engine=ask, today=None):
+    today = today or date.today()
+    rejected = rejected_items(impact)
+    logs, accepted = [], []
+    for key, row in ledger.items():
+        if not isinstance(row, dict) or not isinstance(row.get('effect'), dict) or row['effect'].get('verdict') not in VERDICTS:
+            continue
+        rule = row.get('rule', '')
+        if not isinstance(rule, str) or not rule.strip():
+            logs.append({'lesson': key, 'reason': 'empty-rule'})
+            continue
+        reason = overlap_reason(rule, existing_paths, rejected, candidate_slug=key)
+        if reason:
+            logs.append({'lesson': key, 'reason': reason})
+            continue
+        page = Path(lessons_dir) / f'{key}.md'
+        if not page.is_file():
+            logs.append({'lesson': key, 'reason': 'missing-lesson'})
+            continue
+        body = page.read_text(encoding='utf-8', errors='replace')[:5000]
+        lesson = '\n'.join((row.get('title', ''), rule, body))
+        ranked = rank_skills(lesson, skills_dir)
+        if not ranked:
+            logs.append({'lesson': key, 'reason': 'no-target'})
+            continue
+        excerpts = '\n\n'.join(f'=== {name} ===\n{excerpt}' for name, excerpt in ranked)
+        direction = ('Move this helping rule from always-loaded context into the relevant skill.'
+                     if row['effect']['verdict'] == 'helping' else
+                     'Rewrite or move this not-helping rule where it applies at the right moment.')
+        prompt = (f'{direction}\nLesson title: {row.get("title", "")}\nRule: {rule}\n'
+                  f'Lesson page:\n{body}\n\nOnly these existing skills are eligible:\n{excerpts}\n\n'
+                  'Return one JSON object with skill (one listed name or none), change, and rationale. '
+                  'Choose none if no listed skill fits. Do not invent a skill.')
+        try:
+            answer, model = engine(prompt)
+            proposal = parse_answer(answer)
+        except (ValueError, RuntimeError) as exc:
+            logs.append({'lesson': key, 'reason': 'engine-error', 'detail': str(exc)})
+            continue
+        target = proposal.get('skill')
+        if not isinstance(target, str) or not valid_target(target, ranked) or target == 'none':
+            logs.append({'lesson': key, 'reason': 'no-target'})
+            continue
+        reason = overlap_reason(rule, [Path(skills_dir) / target / 'SKILL.md'], rejected)
+        if reason:
+            logs.append({'lesson': key, 'reason': reason})
+            continue
+        accepted.append({'lesson': key, 'skill': target, 'change': str(proposal.get('change', '')),
+                         'rationale': str(proposal.get('rationale', '')), 'engine': model})
+        logs.append({'lesson': key, 'reason': 'proposed', 'skill': target})
+    Path(logs_dir).mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime('%Y-%m-%dT%H%M%S-%f')
+    log_path = Path(logs_dir) / f'{stamp}.jsonl'
+    log_path.write_text(''.join(json.dumps(item) + '\n' for item in logs), encoding='utf-8')
+    if accepted:
+        Path(proposals_dir).mkdir(parents=True, exist_ok=True)
+        output = Path(proposals_dir) / f'{today}-proposals.md'
+        parts = [f'# Skill proposals {today} (PROPOSE-ONLY)\n\n']
+        for item in accepted:
+            parts.append(f'## {item["skill"]}\n- change: {item["change"]}\n'
+                         f'- source lesson: {item["lesson"]}\n- rationale: {item["rationale"]}\n'
+                         f'- engine: {item["engine"]}\n\n')
+        output.write_text(''.join(parts), encoding='utf-8')
+    print(f'{len(accepted)} proposals; {len(logs)} evaluated; log {log_path}')
+    return len(accepted)
+
 
 def main():
-    os.makedirs(PROPOSALS, exist_ok=True)
-    patterns = read_all(f"{PATTERNS}/*.md", 16000)
-    ledger = open(LEDGER, errors="replace").read()[:4000] if os.path.exists(LEDGER) else ""
-    skill_index = "\n".join(sorted(os.path.basename(os.path.dirname(p))
-                            for p in glob.glob(f"{SKILLS}/skills/*/SKILL.md")))
-    prompt = (
-        "You are a skill proposer for a personal agent-skills repository. Below: the "
-        "repo's skill index, the skill-impact ledger (NEVER re-propose anything already "
-        "rejected there), and consolidated pattern pages (failure modes + workarounds).\n"
-        "Propose 0-3 skill edits (new skill or targeted edit to an existing one) that "
-        "would prevent a documented failure mode or capture a documented strategy. "
-        "Quality over quantity; propose 0 if nothing is warranted.\n"
-        "Return STRICT JSON: {\"proposals\": [{\"skill\": \"name-or-NEW:name\", "
-        "\"change\": \"2-4 sentence concrete edit\", \"source_pattern\": \"filename\", "
-        "\"rationale\": \"1-2 sentences\"}]}\n\n"
-        f"SKILL INDEX:\n{skill_index}\n\nLEDGER:\n{ledger}\n\nPATTERN PAGES:\n{patterns}")
-    txt, engine = ask(prompt)
-    s, e = txt.find("{"), txt.rfind("}")
-    obj = json.loads(txt[s:e+1])
-    out = f"{PROPOSALS}/{time.strftime('%F')}-proposals.md"
-    with open(out, "w") as f:
-        f.write(f"# Skill proposals {time.strftime('%F')} (PROPOSE-ONLY — apply by hand, record outcome in SKILL-IMPACT.md)\n\n")
-        f.write(f"Engine: {engine}\n\n")
-        for p in obj.get("proposals", []):
-            f.write(f"## {p.get('skill')}\n- change: {p.get('change')}\n"
-                    f"- source: {p.get('source_pattern')}\n- rationale: {p.get('rationale')}\n\n")
-    print(f"{len(obj.get('proposals', []))} proposals -> {out}")
+    ok, message = gate()
+    if len(sys.argv) == 2 and sys.argv[1] == '--gate':
+        print(message)
+        return 0 if ok else 1
+    if len(sys.argv) != 1:
+        print('usage: skill-proposer [--gate]', file=sys.stderr)
+        return 2
+    if not ok:
+        print(message)
+        return 1
+    with LEDGER.open(encoding='utf-8') as stream:
+        ledger = json.load(stream)
+    existing = [RULES / 'universal.md', *RULES.glob('paths-*.md'),
+                Path.home() / '.claude/CLAUDE.md']
+    run(ledger, SKILLS, LESSONS, existing, IMPACT, PROPOSALS, LOGS)
+    return 0
 
-if __name__ == "__main__":
-    main()
+
+if __name__ == '__main__':
+    sys.exit(main())
