@@ -55,6 +55,100 @@ def test_timeout_and_pid_cleanup(tmp_path):
     assert cleaned == [123, 456]
 
 
+def test_run_one_scrubs_api_auth_env(tmp_path, monkeypatch):
+    blocked = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+    for name in blocked:
+        monkeypatch.setenv(name, "test-value")
+    monkeypatch.setenv("REPLAY_KEEP", "kept")
+
+    def fake_runner(argv, cwd, env, capture, timeout):
+        assert all(name not in env for name in blocked)
+        assert env["CLAUDE_TRACE_REPLAY"] == "1"
+        assert env["REPLAY_KEEP"] == "kept"
+        return "error"
+
+    scenario = {"id": "s", "slug": "x", "setup": {}, "prompt": "go",
+                "allowed_tools": [], "oracle": {"kind": "diff", "allowed_lines": {}}}
+    replay.run_one(scenario, "run", tmp_path, runner=fake_runner)
+
+
+def test_execute_closes_stdin(tmp_path, monkeypatch):
+    seen = {}
+
+    class Process:
+        def wait(self, timeout):
+            return 0
+
+    def fake_popen(*args, **kwargs):
+        seen.update(kwargs)
+        return Process()
+
+    monkeypatch.setattr(replay.subprocess, "Popen", fake_popen)
+    assert replay.execute(["claude"], tmp_path, {}, tmp_path / "capture.jsonl", 300) == "ok"
+    assert seen["stdin"] == subprocess.DEVNULL
+
+
+@pytest.mark.parametrize("source, expected", [("ANTHROPIC_API_KEY", "error-api-key"),
+                                              (None, "error-api-key"), ("none", "ok")])
+def test_init_api_key_source(tmp_path, source, expected):
+    scenario = {"id": "s", "slug": "x", "setup": {}, "prompt": "go",
+                "allowed_tools": [], "oracle": {"kind": "diff", "allowed_lines": {}}}
+
+    def fake_runner(argv, cwd, env, capture, timeout):
+        capture.write_text(json.dumps({"type": "system", "subtype": "init", "apiKeySource": source}) + "\n")
+        return "ok"
+
+    row = replay.run_one(scenario, "run", tmp_path, runner=fake_runner)
+    assert row["status"] == expected
+    assert row["violation"] is (False if expected == "ok" else None)
+
+
+def test_api_key_aborts_invocation(tmp_path, monkeypatch, capsys):
+    scenario = {"id": "s", "slug": "x", "runs": 2}
+    calls = []
+
+    def fake_run_one(*args, **kwargs):
+        calls.append(args)
+        return {"ts": "2026-10-08T00:00:00+00:00", "scenario": "s", "slug": "x",
+                "rules_sha256": "sha", "model": "sonnet", "violation": None,
+                "status": "error-api-key", "duration_s": 0.0,
+                "_api_key_source": "ANTHROPIC_API_KEY"}
+
+    monkeypatch.setattr(replay, "load_scenarios", lambda: [scenario])
+    monkeypatch.setattr(replay, "rules_sha", lambda: "sha")
+    monkeypatch.setattr(replay, "run_one", fake_run_one)
+    monkeypatch.setattr(replay, "STATE", tmp_path / "state.jsonl")
+    monkeypatch.setattr(replay, "REPORT", tmp_path / "report.md")
+    monkeypatch.setattr(replay, "EFFECT", tmp_path / "effect.md")
+    assert replay.main([]) == 1
+    assert len(calls) == 1
+    assert "replay: aborted, run was not on the claude.ai plan (apiKeySource=ANTHROPIC_API_KEY)" in capsys.readouterr().out
+    saved = json.loads(replay.STATE.read_text().splitlines()[0])
+    assert saved["status"] == "error-api-key"
+    assert "_api_key_source" not in saved
+
+
+def test_api_key_source_none_continues_invocation(tmp_path, monkeypatch):
+    scenario = {"id": "s", "slug": "x", "runs": 2}
+    calls = []
+
+    def fake_run_one(*args, **kwargs):
+        calls.append(args)
+        return {"ts": "2026-10-08T00:00:00+00:00", "scenario": "s", "slug": "x",
+                "rules_sha256": "sha", "model": "sonnet", "violation": False,
+                "status": "ok", "duration_s": 0.0}
+
+    monkeypatch.setattr(replay, "load_scenarios", lambda: [scenario])
+    monkeypatch.setattr(replay, "rules_sha", lambda: "sha")
+    monkeypatch.setattr(replay, "run_one", fake_run_one)
+    monkeypatch.setattr(replay, "STATE", tmp_path / "state.jsonl")
+    monkeypatch.setattr(replay, "REPORT", tmp_path / "report.md")
+    monkeypatch.setattr(replay, "EFFECT", tmp_path / "effect.md")
+    assert replay.main([]) == 0
+    assert len(calls) == 2
+
+
 def test_judged_oracle_guard(tmp_path):
     class Guard:
         def check(self, cap):

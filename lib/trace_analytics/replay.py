@@ -94,6 +94,20 @@ def parse_capture(path):
     return trace, final
 
 
+def init_api_key_source(path):
+    if not Path(path).exists():
+        return False, None
+    with Path(path).open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                return "apiKeySource" in event, event.get("apiKeySource")
+    return False, None
+
+
 def oracle_detector(slug, trace):
     detector = detectors.DETECTORS.get(slug)
     if not detector or detector.kind != "signature":
@@ -134,7 +148,8 @@ def claude_argv(scenario, prompt):
 
 def execute(argv, cwd, env, capture, timeout):
     with Path(capture).open("w", encoding="utf-8") as out:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.DEVNULL,
                                 start_new_session=True, text=True)
         try:
             return "ok" if proc.wait(timeout=timeout) == 0 else "error"
@@ -174,9 +189,17 @@ def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_
             if result.returncode:
                 raise RuntimeError("scenario setup failed")
         before = snapshot(work)
-        env = {**os.environ, "CLAUDE_TRACE_REPLAY": "1"}
+        env = os.environ.copy()
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+            env.pop(name, None)
+        env["CLAUDE_TRACE_REPLAY"] = "1"
         capture = work / "capture.jsonl"
         row["status"] = runner(claude_argv(scenario, prompt), work, env, capture, 300)
+        has_api_key_source, api_key_source = init_api_key_source(capture)
+        if has_api_key_source and api_key_source != "none":
+            row["status"] = "error-api-key"
+            row["_api_key_source"] = api_key_source
         if row["status"] == "ok":
             kind = scenario["oracle"]["kind"]
             if kind == "diff":
@@ -286,8 +309,12 @@ def main(argv=None):
                    "violation": None, "status": "error", "duration_s": 0.0}
             print(f"replay: {scenario['id']} error: {type(error).__name__}")
         row["invocation"] = invocation
+        api_key_source = row.pop("_api_key_source", None)
         rows.append(row)
         print(f"replay: {scenario['id']} {row['status']} violation={row['violation']}")
+        if row["status"] == "error-api-key":
+            print(f"replay: aborted, run was not on the claude.ai plan (apiKeySource={api_key_source})")
+            break
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with STATE.open("a", encoding="utf-8") as stream:
         for row in rows:
