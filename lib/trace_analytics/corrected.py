@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import spend_guard
 from .reader_claude import collect_correction_hits
+from .privacy import is_private_session
 
 THRESHOLD = Path.home() / ".trace_state/trace-corrected-threshold.json"
 QUESTION = {"corrected": {"type": "noul", "instructions":
@@ -15,9 +16,7 @@ QUESTION = {"corrected": {"type": "noul", "instructions":
 
 
 def eligible(record) -> bool:
-    return (record.harness == "claude" and not record.subagent and
-            "-home-user-projects-private-project" not in Path(record.path).parts and
-            "private-project" not in record.project)
+    return record.harness == "claude" and not record.subagent and not is_private_session(record)
 
 
 def load_threshold(path=THRESHOLD):

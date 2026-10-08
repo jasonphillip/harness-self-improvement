@@ -110,6 +110,13 @@ CANDS=("$CAND_DIR"/*.md)
 [[ ${#CANDS[@]} -gt 0 ]] && mapfile -t CANDS < <(ls -t -- "${CANDS[@]}")
 for f in "${CANDS[@]}"; do
   id8="$(basename "$f" .md | sed -E 's/^[a-z0-9]+-//')"
+  project="$(sed -n 's/^project: //p' "$f" | head -n 1)"
+  candidate_path="$(sed -n 's/^path: //p' "$f" | head -n 1)"
+  if [[ "${project,,}" == *private-project* || "${candidate_path,,}" == *private-project* ]]; then
+    echo "skip $id8: private session" >&2
+    SKIPPED_CANDS+=("$f")
+    continue
+  fi
   harness="$(grep -m1 '^harness:' "$f" 2>/dev/null | awk '{print $2}')"
   path="$(grep -m1 '^path:' "$f" | sed 's/^path: //')"
   if [[ -z "$path" ]]; then

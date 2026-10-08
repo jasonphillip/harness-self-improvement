@@ -262,8 +262,9 @@ def write_candidates(out_dir: str | os.PathLike, flagged: list[SessionRecord], *
     d = Path(os.path.expanduser(str(out_dir)))
     d.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
+    from .privacy import is_private_session
     for rec in flagged:
-        if not rec.flags:
+        if not rec.flags or is_private_session(rec):
             continue
         name = f"{_safe(rec.harness)}-{_safe(_core_id8(rec.session_id))}.md"
         p = d / name

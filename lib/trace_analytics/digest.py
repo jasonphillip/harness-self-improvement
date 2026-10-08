@@ -55,6 +55,7 @@ from pathlib import Path
 
 from .redact import redact_prompt
 from .reader_claude import classify_user_text, _prompt_text, _is_subagent_path
+from .privacy import is_private_session, PrivateSessionError
 
 # Block types that are reasoning-class: never read past the type field.
 _REASONING_TYPES = {"thinking", "redacted_thinking", "reasoning", "reasoning_content"}
@@ -430,7 +431,11 @@ def make_digest(path, out, max_lines: int = 400, verify: bool = False) -> dict:
     """Stream trace `path` into sanitized digest `out`. Returns a small stats dict."""
     path = Path(path).expanduser()
     out = Path(out).expanduser()
+    if is_private_session(path):
+        raise PrivateSessionError("private session digest refused")
     parsed = _parse(path)
+    if is_private_session(parsed):
+        raise PrivateSessionError("private session digest refused")
     text = _render(parsed, path, max_lines=max_lines)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
@@ -447,6 +452,8 @@ def digest_codex(path, out, max_lines: int = 400) -> dict:
     """Sanitize a Codex rollout: drop reasoning and successful tool output at parse time."""
     from .reader_codex import _output_is_error, _output_text, _user_text
     path, out = Path(path).expanduser(), Path(out).expanduser()
+    if is_private_session(path):
+        raise PrivateSessionError("private session digest refused")
     turns, calls = [], {}
     sid, cwd, started, ended = path.stem, "", "", ""
     n_calls = n_errors = 0
@@ -472,6 +479,8 @@ def digest_codex(path, out, max_lines: int = 400) -> dict:
             if kind == "session_meta":
                 sid = str(payload.get("id") or payload.get("session_id") or sid)
                 cwd = _one_line(str(payload.get("cwd") or ""), 240)
+                if is_private_session(cwd):
+                    raise PrivateSessionError("private session digest refused")
             elif kind == "event_msg" and payload.get("type") == "user_message":
                 if item_open:
                     item_open = False
@@ -828,7 +837,11 @@ def make_digest_dsh(path, out, max_lines: int = 400, include_reasoning: bool = F
     in the header; reasoning EXCERPT TEXT is included only when include_reasoning=True."""
     path = Path(path).expanduser()
     out = Path(out).expanduser()
+    if is_private_session(path):
+        raise PrivateSessionError("private session digest refused")
     parsed = _parse_dsh(path, include_reasoning=include_reasoning)
+    if is_private_session(parsed):
+        raise PrivateSessionError("private session digest refused")
     text = _render_dsh(parsed, path, max_lines=max_lines, include_reasoning=include_reasoning)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
@@ -1018,7 +1031,11 @@ def make_digest_opencode(db_path, session_id: str, out, max_lines: int = 400,
     """Stream ONE OpenCode session (`db_path` + `session_id`) into sanitized digest `out`.
     Never writes to the live db (reader_opencode.open_ro is read-only, copy-on-read fallback)."""
     out = Path(out).expanduser()
+    if is_private_session(db_path):
+        raise PrivateSessionError("private session digest refused")
     parsed = _parse_opencode(str(db_path), str(session_id), include_reasoning=include_reasoning)
+    if is_private_session(parsed):
+        raise PrivateSessionError("private session digest refused")
     text = _render_opencode(parsed, str(db_path), str(session_id), max_lines=max_lines,
                             include_reasoning=include_reasoning)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO))
 
 from lib.trace_analytics import detectors, digest, replay, rule_effect, spend_guard, trace_sources  # noqa: E402
 from lib.trace_analytics.redact import redact_prompt  # noqa: E402
+from lib.trace_analytics.privacy import is_private_session  # noqa: E402
 
 DEFAULT_RULES = Path.home() / "trace-wiki/lessons/rules"
 DEFAULT_HITS = Path.home() / ".local/state/trace-judged-hits.jsonl"
@@ -33,7 +34,7 @@ def atomic_json(path: Path, data) -> None:
 def load_sessions(roots=None, since=None):
     seen = set()
     for path in trace_sources.iter_claude_paths(roots):
-        if "private-project" in str(path) or "subagents" in path.parts or path.name.startswith("agent-"):
+        if is_private_session(path) or "subagents" in path.parts or path.name.startswith("agent-"):
             continue
         session = detectors.parse_trace(path)
         if session.session_id in seen or not session.timestamp:
@@ -61,7 +62,8 @@ def _digest_excerpt(path: Path) -> str:
 def judge_sessions(sessions, slugs, *, cap, runner=subprocess.run, guard=spend_guard,
                    hits_path=DEFAULT_HITS):
     """One classify batch item per flagged session; one yes/no question per judged rule."""
-    flagged = [s for s in sessions if s.calls or any("[Request interrupted" in p for p in s.prompts)]
+    flagged = [s for s in sessions if not is_private_session(s) and
+               (s.calls or any("[Request interrupted" in p for p in s.prompts))]
     if not flagged or not slugs:
         return {slug: [] for slug in slugs}
     by_id = {s.session_id: s for s in flagged}

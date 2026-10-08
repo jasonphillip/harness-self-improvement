@@ -115,7 +115,11 @@ def oracle_detector(slug, trace):
     return bool(detector.fn(trace))
 
 
-def oracle_judged(final, question=QUESTION, *, guard=spend_guard, runner=subprocess.run, budget=None):
+def oracle_judged(final, question=QUESTION, *, guard=spend_guard, runner=subprocess.run, budget=None,
+                 session=None):
+    from .privacy import is_private_session, PrivateSessionError
+    if session is not None and is_private_session(session):
+        raise PrivateSessionError("private session oracle refused")
     remaining = .05 if budget is None else budget["remaining"]
     if remaining <= 0:
         raise spend_guard.SpendCapReached("TRACE SPEND CAP REACHED: replay invocation $0.05")
@@ -169,6 +173,9 @@ def _kill_pid(pid):
 
 
 def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_pid, judge_budget=None):
+    from .privacy import is_private_session, PrivateSessionError
+    if is_private_session(scenario):
+        raise PrivateSessionError("private session replay refused")
     started = time.monotonic()
     work = Path(root) / run_id / scenario["id"]
     work.mkdir(parents=True, exist_ok=False)
@@ -209,7 +216,8 @@ def run_one(scenario, run_id, root=ROOT, sha="", runner=execute, kill_pid=_kill_
                 if kind == "detector":
                     row["violation"] = oracle_detector(scenario["slug"], trace)
                 elif kind == "judged":
-                    row["violation"] = oracle_judged(final, scenario["oracle"].get("question", QUESTION), budget=judge_budget)
+                    row["violation"] = oracle_judged(final, scenario["oracle"].get("question", QUESTION),
+                                                     budget=judge_budget, session=scenario)
                 else:
                     raise ValueError(f"unknown oracle: {kind}")
     finally:
