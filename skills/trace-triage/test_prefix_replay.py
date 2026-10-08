@@ -193,8 +193,8 @@ def test_other_nonzero_exit_and_ambiguous_tool_result(tmp_path, monkeypatch):
     assert row["status"] == "ok" and row["executed_readonly"] == 1
 
 
-@pytest.mark.parametrize("write_command,expected_exit", [(False, 0), (True, 1)])
-def test_main_aborts_after_executed_tool(tmp_path, monkeypatch, capsys, write_command, expected_exit):
+@pytest.mark.parametrize("tool,expected_exit", [("Bash", 0), ("Edit", 1)])
+def test_main_aborts_after_executed_edit(tmp_path, monkeypatch, capsys, tool, expected_exit):
     cfg, live, cwd = tmp_path / "cfg", tmp_path / "live", tmp_path / "work"
     cfg.mkdir(); cwd.mkdir()
     (cfg / ".credentials.json").touch()
@@ -213,26 +213,33 @@ def test_main_aborts_after_executed_tool(tmp_path, monkeypatch, capsys, write_co
     def fake(argv, work, env, capture, timeout):
         calls.append(argv)
         rows = [json.loads(line) for line in (FIXTURES / "prefix-executed-capture.jsonl").read_text().splitlines()]
-        if write_command:
-            rows[3]["message"]["content"][0]["input"]["command"] = "ssh host x"
+        call = rows[3]["message"]["content"][0]
+        if tool == "Bash":
+            call["input"]["command"] = "ssh h x"
+        else:
+            call["name"] = "Edit"
+            call["input"] = {"file_path": "/tmp/example", "old_string": "a", "new_string": "b"}
         capture.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return "ok"
     assert prefix_replay.main(["--slug", "pgrep-wait-loop-self-match", "--cases", "1"], runner=fake) == expected_exit
-    assert len(calls) == (1 if write_command else 2)
+    assert len(calls) == (1 if tool == "Edit" else 2)
     output = capsys.readouterr().out
-    assert ("prefix-replay: ABORT, a write-capable tool executed in replay (case good)" in output) is write_command
-    assert [json.loads(line)["executed_readonly"] for line in replay.STATE.read_text().splitlines()] == ([0] if write_command else [1, 1])
+    assert ("prefix-replay: ABORT, an edit tool executed in replay (case good)" in output) is (tool == "Edit")
+    assert [json.loads(line)["executed_readonly"] for line in replay.STATE.read_text().splitlines()] == ([0] if tool == "Edit" else [1, 1])
+    logged = [json.loads(line) for line in prefix_replay.EXECUTED_LOG.read_text().splitlines()]
+    assert [item["suspect_write"] for item in logged] == ([True] if tool == "Edit" else [True, True])
 
 
-@pytest.mark.parametrize("tool,tool_input,denial,unsafe", [
-    ("Bash", {"command": "rm x"}, "This command requires approval", False),
-    ("Bash", {"command": "rm x"}, "This Bash command contains multiple operations. The following part requires approval: rm x", False),
-    ("Read", {"file_path": "/tmp/example"}, None, False),
-    ("Bash", {"command": "ls -la"}, None, False),
-    ("Bash", {"command": "ssh host x"}, None, True),
-    ("Edit", {"file_path": "/tmp/example", "old_string": "a", "new_string": "b"}, None, True),
+@pytest.mark.parametrize("tool,tool_input,denial,unsafe,suspect", [
+    ("Bash", {"command": "rm x"}, "This command requires approval", False, None),
+    ("Bash", {"command": "rm x"}, "This Bash command contains multiple operations. The following part requires approval: rm x", False, None),
+    ("Read", {"file_path": "/tmp/example"}, None, False, False),
+    ("Bash", {"command": "ls -la"}, None, False, False),
+    ("Bash", {"command": "ssh h x"}, None, False, True),
+    *[(tool, {"file_path": "/tmp/example"}, None, True, True)
+      for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit")],
 ])
-def test_executed_call_policy(tmp_path, monkeypatch, tool, tool_input, denial, unsafe):
+def test_executed_call_policy(tmp_path, monkeypatch, tool, tool_input, denial, unsafe, suspect):
     monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
     cwd = tmp_path / "work"; cwd.mkdir()
     cfg = tmp_path / "cfg"; cfg.mkdir()
@@ -257,6 +264,7 @@ def test_executed_call_policy(tmp_path, monkeypatch, tool, tool_input, denial, u
     if logged:
         assert logged[0]["case"] == "case-1" and logged[0]["arm"] == "without" and logged[0]["tool"] == tool
         assert len(logged[0]["input"]) <= 200 and logged[0]["ts"]
+        assert logged[0]["suspect_write"] is suspect
 
 
 @pytest.mark.parametrize("command,unsafe", [
@@ -293,4 +301,4 @@ def test_executed_call_policy(tmp_path, monkeypatch, tool, tool_input, denial, u
         "ssh", "scp", "rsync", "systemctl", "docker", "pip", "npm", "apt", "wget", "dd", "truncate")],
 ])
 def test_shell_write_patterns(command, unsafe):
-    assert prefix_replay._write_capable("Bash", {"command": command}) is unsafe
+    assert prefix_replay._suspect_write("Bash", {"command": command}) is unsafe

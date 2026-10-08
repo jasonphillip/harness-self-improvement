@@ -243,9 +243,14 @@ def _segment_writes(segment: list[str]) -> bool:
     return False
 
 
-def _write_capable(tool: str, tool_input: object) -> bool:
+def _is_edit_tool(tool: str) -> bool:
     name = tool.rsplit(".", 1)[-1].lower()
-    if name in {"edit", "write", "multiedit", "notebookedit"}:
+    return name in {"edit", "write", "multiedit", "notebookedit"}
+
+
+def _suspect_write(tool: str, tool_input: object) -> bool:
+    name = tool.rsplit(".", 1)[-1].lower()
+    if _is_edit_tool(tool):
         return True
     if name not in {"bash", "shell"}:
         return False
@@ -266,7 +271,8 @@ def _input_preview(tool: str, tool_input: object) -> str:
 def _log_executed(case: str, arm: str, tool: str, tool_input: object) -> None:
     EXECUTED_LOG.parent.mkdir(parents=True, exist_ok=True)
     record = {"ts": datetime.now(timezone.utc).isoformat(), "case": case, "arm": arm,
-              "tool": tool, "input": _input_preview(tool, tool_input)}
+              "tool": tool, "input": _input_preview(tool, tool_input),
+              "suspect_write": _suspect_write(tool, tool_input)}
     with EXECUTED_LOG.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -327,7 +333,7 @@ def _capture_events(capture: Path, case: str, arm: str,
                             continue
                         tool, tool_input = call
                         _log_executed(case, arm, tool, tool_input)
-                        if _write_capable(tool, tool_input):
+                        if _is_edit_tool(tool):
                             unsafe = True
                         else:
                             executed_readonly += 1
@@ -485,7 +491,7 @@ def main(argv=None, *, runner=replay.execute) -> int:
                         rows.append(row)
                         if row["status"] == "error-tool-executed":
                             stop = True
-                            print(f"prefix-replay: ABORT, a write-capable tool executed in replay (case {case.session_id})")
+                            print(f"prefix-replay: ABORT, an edit tool executed in replay (case {case.session_id})")
                             break
                         if row["status"] == "error-api-key":
                             stop = True
