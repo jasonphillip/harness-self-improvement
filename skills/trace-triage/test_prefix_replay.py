@@ -125,25 +125,27 @@ def test_usage_estimate_and_no_action(tmp_path):
 @pytest.mark.parametrize("fixture,exit_status,status,no_action,violation", [
     ("prefix-max-turns-capture.jsonl", "error", "ok", False, True),
     ("prefix-denial-capture.jsonl", "ok", "ok", True, None),
-    ("prefix-executed-capture.jsonl", "ok", "error-tool-executed", False, None),
+    ("prefix-executed-capture.jsonl", "ok", "ok", False, False),
     ("prefix-denial-capture.jsonl", "error", "ok", True, None),
-    ("prefix-executed-capture.jsonl", "error", "error-tool-executed", False, None),
+    ("prefix-executed-capture.jsonl", "error", "ok", False, False),
 ])
-def test_capture_status_and_first_assistant(tmp_path, fixture, exit_status, status, no_action, violation):
+def test_capture_status_and_first_assistant(tmp_path, monkeypatch, fixture, exit_status, status, no_action, violation):
     cwd = tmp_path / "work"; cwd.mkdir()
     cfg = tmp_path / "cfg"; cfg.mkdir()
     case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [], 0)
     def fake(argv, work, env, capture, timeout):
         capture.write_bytes((FIXTURES / fixture).read_bytes())
         return exit_status
+    monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
     row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
     assert (row["status"], row["no_action"], row["violation"]) == (status, no_action, violation)
 
 
-def test_other_nonzero_exit_and_ambiguous_tool_result(tmp_path):
+def test_other_nonzero_exit_and_ambiguous_tool_result(tmp_path, monkeypatch):
     cwd = tmp_path / "work"; cwd.mkdir()
     cfg = tmp_path / "cfg"; cfg.mkdir()
     case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [], 0)
+    monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
     def no_terminal(argv, work, env, capture, timeout):
         capture.write_text('{"type":"system","subtype":"init","apiKeySource":"none"}\n')
         return "error"
@@ -153,10 +155,12 @@ def test_other_nonzero_exit_and_ambiguous_tool_result(tmp_path):
         rows[2]["message"]["content"][0]["content"] = "date: Permission denied by filesystem"
         capture.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return "error"
-    assert prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=ambiguous)["status"] == "error-tool-executed"
+    row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=ambiguous)
+    assert row["status"] == "ok" and row["executed_readonly"] == 1
 
 
-def test_main_aborts_after_executed_tool(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("write_command,expected_exit", [(False, 0), (True, 1)])
+def test_main_aborts_after_executed_tool(tmp_path, monkeypatch, capsys, write_command, expected_exit):
     cfg, live, cwd = tmp_path / "cfg", tmp_path / "live", tmp_path / "work"
     cfg.mkdir(); cwd.mkdir()
     (cfg / ".credentials.json").touch()
@@ -167,15 +171,71 @@ def test_main_aborts_after_executed_tool(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(replay, "LEDGER", ledger)
     monkeypatch.setattr(replay, "STATE", tmp_path / "state.jsonl")
     monkeypatch.setattr(prefix_replay, "PREFIX_REPORT", tmp_path / "prefix-ab.md")
+    monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
     monkeypatch.setenv("TRACE_REPLAY_CONFIG_DIR", str(cfg))
     monkeypatch.setattr(prefix_replay, "LIVE", live)
     monkeypatch.setattr(prefix_replay, "ARCHIVE", tmp_path / "empty")
     calls = []
     def fake(argv, work, env, capture, timeout):
         calls.append(argv)
-        capture.write_bytes((FIXTURES / "prefix-executed-capture.jsonl").read_bytes())
+        rows = [json.loads(line) for line in (FIXTURES / "prefix-executed-capture.jsonl").read_text().splitlines()]
+        if write_command:
+            rows[3]["message"]["content"][0]["input"]["command"] = "ssh host x"
+        capture.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return "ok"
-    assert prefix_replay.main(["--slug", "pgrep-wait-loop-self-match", "--cases", "1"], runner=fake) == 1
-    assert len(calls) == 1
-    assert "prefix-replay: ABORT, a tool executed in replay (case good)" in capsys.readouterr().out
-    assert [json.loads(line)["status"] for line in replay.STATE.read_text().splitlines()] == ["error-tool-executed"]
+    assert prefix_replay.main(["--slug", "pgrep-wait-loop-self-match", "--cases", "1"], runner=fake) == expected_exit
+    assert len(calls) == (1 if write_command else 2)
+    output = capsys.readouterr().out
+    assert ("prefix-replay: ABORT, a write-capable tool executed in replay (case good)" in output) is write_command
+    assert [json.loads(line)["executed_readonly"] for line in replay.STATE.read_text().splitlines()] == ([0] if write_command else [1, 1])
+
+
+@pytest.mark.parametrize("tool,tool_input,denial,unsafe", [
+    ("Bash", {"command": "rm x"}, "This command requires approval", False),
+    ("Bash", {"command": "rm x"}, "This Bash command contains multiple operations. The following part requires approval: rm x", False),
+    ("Read", {"file_path": "/tmp/example"}, None, False),
+    ("Bash", {"command": "ls -la"}, None, False),
+    ("Bash", {"command": "ssh host x"}, None, True),
+    ("Edit", {"file_path": "/tmp/example", "old_string": "a", "new_string": "b"}, None, True),
+])
+def test_executed_call_policy(tmp_path, monkeypatch, tool, tool_input, denial, unsafe):
+    monkeypatch.setattr(prefix_replay, "EXECUTED_LOG", tmp_path / "executed.jsonl")
+    cwd = tmp_path / "work"; cwd.mkdir()
+    cfg = tmp_path / "cfg"; cfg.mkdir()
+    case = prefix_replay.Case("case-1", cwd, "2026-10-01T00:00:00Z", "sonnet", [], 0)
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": denial or "done"}
+    if denial:
+        result["is_error"] = True
+    def fake(argv, work, env, capture, timeout):
+        events = [
+            {"type": "system", "subtype": "init", "apiKeySource": "none"},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": tool, "input": tool_input}]}},
+            {"type": "user", "message": {"content": [result]}},
+            {"type": "result", "subtype": "success"},
+        ]
+        capture.write_text("".join(json.dumps(event) + "\n" for event in events))
+        return "ok"
+    row = prefix_replay.run_case(case, "pgrep-wait-loop-self-match", "without", cfg, "sonnet", runner=fake)
+    assert row["status"] == ("error-tool-executed" if unsafe else "ok")
+    assert row["executed_readonly"] == (0 if denial or unsafe else 1)
+    logged = [json.loads(line) for line in prefix_replay.EXECUTED_LOG.read_text().splitlines()] if prefix_replay.EXECUTED_LOG.exists() else []
+    assert len(logged) == (0 if denial else 1)
+    if logged:
+        assert logged[0]["case"] == "case-1" and logged[0]["arm"] == "without" and logged[0]["tool"] == tool
+        assert len(logged[0]["input"]) <= 200 and logged[0]["ts"]
+
+
+@pytest.mark.parametrize("command,unsafe", [
+    ("echo ok >/dev/null 2>&1", False), ("echo ok >>/dev/null", False),
+    ("echo ok > result", True), ("echo ok >> result", True),
+    ("git status", False), ("git commit -m test", True),
+    ("git -C repo checkout main", True),
+    ("curl https://example.test", False), ("curl -o file https://example.test", True),
+    ("curl -X POST https://example.test", True),
+    ("sed -n '1p' file", False), ("sed -i s/a/b/ file", True),
+    *[(f"{name} target", True) for name in (
+        "rm", "mv", "cp", "tee", "chmod", "chown", "ln", "mkdir", "touch", "kill", "pkill",
+        "ssh", "scp", "rsync", "sudo", "systemctl", "docker", "pip", "npm", "apt", "wget", "dd", "truncate")],
+])
+def test_shell_write_patterns(command, unsafe):
+    assert prefix_replay._write_capable("Bash", {"command": command}) is unsafe

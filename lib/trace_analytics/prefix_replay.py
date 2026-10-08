@@ -20,6 +20,7 @@ from .privacy import is_private_session
 LIVE = Path.home() / ".claude/projects"
 ARCHIVE = Path.home() / ".corpus/claude-history/raw_jsonl"
 PREFIX_REPORT = replay.REPORT.with_name("prefix-ab.md")
+EXECUTED_LOG = Path.home() / ".local/state/trace-prefix-executed.jsonl"
 CONTINUE = "Continue exactly where you left off."
 
 
@@ -115,7 +116,45 @@ def _argv(session_id: str, model: str) -> list[str]:
 
 _DENIAL = re.compile(
     r"^(?:Error:\s*)?(?:Permission denied\b|Permission to use\b.{0,120}\bdenied\b|"
-    r"(?:This tool |Tool use )?requires approval\b|(?:Tool use )?denied by user\b)[.!]?\s*$", re.I)
+    r"(?:This tool |This command |Tool use )?requires approval\b|"
+    r"This Bash command contains multiple operations\. The following part requires approval: .+|"
+    r"(?:Tool use )?denied by user\b)[.!]?\s*$", re.I | re.S)
+
+_WRITE_COMMAND = re.compile(
+    r"\b(?:rm|mv|cp|tee|chmod|chown|ln|mkdir|touch|kill|pkill|ssh|scp|rsync|"
+    r"sudo|systemctl|docker|pip\d*|npm|apt(?:-get)?|wget|dd|truncate)\b|"
+    r"\bsed\s+-i\b|\bgit\b(?:\s+(?:-C\s+\S+|--git-dir(?:=|\s+)\S+))*\s+"
+    r"(?:commit|push|reset|checkout|clean|stash)\b|"
+    r"\bcurl\b[^\n]*(?:\s-X\b|\s-d\b|\s--data(?:-\w+)?\b|\s-o\b)", re.I)
+
+
+def _write_capable(tool: str, tool_input: object) -> bool:
+    name = tool.rsplit(".", 1)[-1].lower()
+    if name in {"edit", "write", "multiedit", "notebookedit"}:
+        return True
+    if name not in {"bash", "shell"}:
+        return False
+    command = tool_input.get("command", "") if isinstance(tool_input, dict) else tool_input
+    if not isinstance(command, str):
+        return False
+    stripped = re.sub(r"(?:\d?>{1,2}\s*/dev/null\b|2>&1\b)", "", command)
+    return bool(re.search(r">", stripped) or _WRITE_COMMAND.search(command))
+
+
+def _input_preview(tool: str, tool_input: object) -> str:
+    if tool.lower() in {"bash", "shell"} and isinstance(tool_input, dict):
+        command = tool_input.get("command")
+        if isinstance(command, str):
+            return command[:200]
+    return json.dumps(tool_input, ensure_ascii=False, default=str)[:200]
+
+
+def _log_executed(case: str, arm: str, tool: str, tool_input: object) -> None:
+    EXECUTED_LOG.parent.mkdir(parents=True, exist_ok=True)
+    record = {"ts": datetime.now(timezone.utc).isoformat(), "case": case, "arm": arm,
+              "tool": tool, "input": _input_preview(tool, tool_input)}
+    with EXECUTED_LOG.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def _permission_denial(block: dict) -> bool:
@@ -130,13 +169,15 @@ def _permission_denial(block: dict) -> bool:
     return isinstance(content, str) and bool(_DENIAL.fullmatch(content.strip()))
 
 
-def _capture_events(capture: Path) -> tuple[bool, dict | None, bool]:
-    """Return terminal result, first assistant message, and unsafe tool result flag."""
+def _capture_events(capture: Path, case: str, arm: str) -> tuple[bool, dict | None, bool, int]:
+    """Return terminal result, first assistant message, write execution, and read count."""
     terminal = False
     first = None
     unsafe = False
+    executed_readonly = 0
+    calls: dict[str, tuple[str, object]] = {}
     if not capture.exists():
-        return terminal, first, unsafe
+        return terminal, first, unsafe, executed_readonly
     with capture.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             try:
@@ -153,9 +194,21 @@ def _capture_events(capture: Path) -> tuple[bool, dict | None, bool]:
                 first = event
             if isinstance(content, list):
                 for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result" and not _permission_denial(block):
-                        unsafe = True
-    return terminal, first, unsafe
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                        calls[block["id"]] = (str(block.get("name") or ""), block.get("input"))
+                    elif block.get("type") == "tool_result" and not _permission_denial(block):
+                        call = calls.pop(block.get("tool_use_id"), None)
+                        if call is None:
+                            continue
+                        tool, tool_input = call
+                        _log_executed(case, arm, tool, tool_input)
+                        if _write_capable(tool, tool_input):
+                            unsafe = True
+                        else:
+                            executed_readonly += 1
+    return terminal, first, unsafe, executed_readonly
 
 
 def _fork_ids(capture: Path) -> set[str]:
@@ -186,7 +239,7 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
     before = {p.name for p in project.iterdir()}
     row = {"kind": "prefix", "ts": datetime.now(timezone.utc).isoformat(), "slug": slug,
            "case": case.session_id, "arm": arm, "model": model, "violation": None,
-           "status": "error", "no_action": False}
+           "status": "error", "no_action": False, "executed_readonly": 0}
     with tempfile.TemporaryDirectory(prefix="trace-prefix-") as scratch:
         capture = Path(scratch) / "capture.jsonl"
         try:
@@ -201,7 +254,7 @@ def run_case(case: Case, slug: str, arm: str, cfg: Path, model: str, *, runner=r
                 env.pop(name, None)
             env.update(CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_TRACE_REPLAY="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
             row["status"] = runner(_argv(session_id, model), case.project, env, capture, 300)
-            terminal, first, unsafe = _capture_events(capture)
+            terminal, first, unsafe, row["executed_readonly"] = _capture_events(capture, case.session_id, arm)
             if unsafe:
                 row["status"] = "error-tool-executed"
             elif row["status"] == "error" and terminal:
@@ -298,12 +351,13 @@ def main(argv=None, *, runner=replay.execute) -> int:
                         except Exception as error:
                             row = {"kind": "prefix", "ts": datetime.now(timezone.utc).isoformat(),
                                    "slug": args.slug, "case": case.session_id, "arm": arm,
-                                   "violation": None, "status": "error", "no_action": False}
+                                   "violation": None, "status": "error", "no_action": False,
+                                   "executed_readonly": 0}
                             print(f"prefix-replay: {case.session_id} {arm} error: {type(error).__name__}")
                         rows.append(row)
                         if row["status"] == "error-tool-executed":
                             stop = True
-                            print(f"prefix-replay: ABORT, a tool executed in replay (case {case.session_id})")
+                            print(f"prefix-replay: ABORT, a write-capable tool executed in replay (case {case.session_id})")
                             break
                         if row["status"] == "error-api-key":
                             stop = True
