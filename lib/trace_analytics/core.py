@@ -4,10 +4,9 @@ analyze(records)  -> fills tool_calls_by_name, repeated_identical, longest_turn_
 summarize(records, **meta) -> dict with totals, tool histogram, per-session rows, outliers (the summary.json shape)
 
 Thresholds live in THRESHOLDS and are overridable by env TA_* (read at import; call reload_thresholds() to re-read).
-Flags (SPEC): LOOP = same (tool,args) >= LOOP_CONSEC consecutive OR >= LOOP_TOTAL in session;
-LONG_TURN = > LONG_TURN steps in one user turn; ERROR_HEAVY = tool_errors >= ERR_MIN or >= ERR_PCT % of calls
-(pct rule only once the session has >= ERR_PCT_MIN_CALLS calls, to keep 1-call/1-error sessions quiet);
-CONTEXT_HEAVY = max_input_tokens > CTX_TOKENS; MANY_STEPS = steps > MANY_STEPS.
+LOOP requires three consecutive equal call/result signatures or an immediate same-shape retry after error.
+LONG_TURN applies to main sessions only. Other thresholds use separate main and subagent populations.
+ERROR_HEAVY requires both a minimum error count and a minimum share of calls.
 REASONING_HEAVY (2026-08-22, dsh/opencode only — local-model CoT) = extra.reasoning_ratio > REASONING_RATIO
 (reasoning chars / max(visible output chars, 1); default 6.0). reasoning_ratio is a NUMBER derived by the
 reader from CoT text length — never the text itself — so this flag, like the others, is safe to compute and
@@ -15,7 +14,7 @@ report anywhere; only the CoT *content* is gated (lib/trace_analytics/digest.py 
 
 Cache replay (2026-08-22): a record replayed from the state file (extra.cached) keeps its parsed numbers but its
 `flags` are RECOMPUTED by analyze() from the stored derived numbers (steps, extra.tool_calls_n, tool_errors,
-repeated_identical, extra.max_consecutive, longest_turn_steps, max_input_tokens) under the CURRENT thresholds —
+extra.loop_detected, longest_turn_steps, max_input_tokens) under the CURRENT thresholds —
 changing TA_* never requires a re-parse. Cached dicts carry `cache_version`; readers treat entries with a
 different version (or missing re-flag inputs) as stale via cache_record_ok() and re-parse the file.
 """
@@ -31,12 +30,12 @@ from .model import SessionRecord, ToolCall
 _DEFAULTS = {
     "LOOP_CONSEC": 3,
     "LOOP_TOTAL": 5,
-    "LONG_TURN": 15,
-    "ERR_MIN": 3,
-    "ERR_PCT": 25,
+    "LONG_TURN": 120,
+    "ERR_MIN": 6,
+    "ERR_PCT": 4,
     "ERR_PCT_MIN_CALLS": 4,
-    "CTX_TOKENS": 150000,
-    "MANY_STEPS": 60,
+    "CTX_TOKENS": 550000,
+    "MANY_STEPS": 500,
     "REASONING_RATIO": 6.0,   # a ratio, not a count — kept as float end-to-end; see reload_thresholds()
 }
 THRESHOLDS: dict[str, int | float] = dict(_DEFAULTS)
@@ -44,8 +43,8 @@ THRESHOLDS: dict[str, int | float] = dict(_DEFAULTS)
 FLAG_ORDER = ("LOOP", "LONG_TURN", "ERROR_HEAVY", "CONTEXT_HEAVY", "MANY_STEPS", "REASONING_HEAVY", "HUMAN_CORRECTED")
 
 # Bump when record_to_cache() gains a field the re-flag path needs; older entries are re-parsed.
-CACHE_VERSION = 3
-_REFLAG_EXTRA_KEYS = ("max_consecutive", "tool_calls_n")
+CACHE_VERSION = 4
+_REFLAG_EXTRA_KEYS = ("loop_detected", "tool_calls_n")
 
 
 def id8(session_id):
@@ -102,6 +101,23 @@ def repeat_stats(calls: list[ToolCall]) -> tuple[int, int]:
     return max_total, best
 
 
+def loop_detected(calls: list[ToolCall]) -> bool:
+    """A stable three-result run, or an immediate same-shape retry after an error."""
+    previous = None
+    run = 0
+    for call in calls:
+        key = (call.name, call.args_hash)
+        if previous and key == (previous.name, previous.args_hash) and (previous.is_error_result or previous.ok is False):
+            return True
+        signature = (key, call.result_sig) if call.result_sig is not None else None
+        prior = ((previous.name, previous.args_hash), previous.result_sig) if previous and previous.result_sig is not None else None
+        run = run + 1 if signature is not None and signature == prior else (1 if signature is not None else 0)
+        if run >= 3:
+            return True
+        previous = call
+    return False
+
+
 def longest_turn(rec: SessionRecord) -> int:
     """Steps in the busiest user turn = tool calls in the turn + assistant messages in the turn.
 
@@ -125,17 +141,17 @@ def flags_for(rec: SessionRecord, max_consec: int) -> list[str]:
     T = THRESHOLDS
     out: list[str] = []
     n_calls = len(rec.tool_calls) if rec.tool_calls else int(rec.extra.get("tool_calls_n", 0) or 0)
-    if max_consec >= T["LOOP_CONSEC"] or rec.repeated_identical >= T["LOOP_TOTAL"]:
+    if rec.extra.get("loop_detected", False):
         out.append("LOOP")
-    if rec.longest_turn_steps > T["LONG_TURN"]:
+    if not rec.subagent and rec.longest_turn_steps > T["LONG_TURN"]:
         out.append("LONG_TURN")
-    if rec.tool_errors >= T["ERR_MIN"] or (
-        n_calls >= T["ERR_PCT_MIN_CALLS"] and rec.tool_errors * 100 >= T["ERR_PCT"] * n_calls
-    ):
+    err_min, err_pct = (3, 8) if rec.subagent else (T["ERR_MIN"], T["ERR_PCT"])
+    if rec.tool_errors >= err_min and n_calls and rec.tool_errors * 100 >= err_pct * n_calls:
         out.append("ERROR_HEAVY")
-    if rec.max_input_tokens is not None and rec.max_input_tokens > T["CTX_TOKENS"]:
+    ctx = 260000 if rec.subagent else T["CTX_TOKENS"]
+    if rec.max_input_tokens is not None and rec.max_input_tokens > ctx:
         out.append("CONTEXT_HEAVY")
-    if rec.steps > T["MANY_STEPS"]:
+    if rec.steps > (120 if rec.subagent else T["MANY_STEPS"]):
         out.append("MANY_STEPS")
     rr = rec.extra.get("reasoning_ratio") if isinstance(rec.extra, dict) else None
     if isinstance(rr, (int, float)) and rr > T["REASONING_RATIO"]:
@@ -204,6 +220,7 @@ def analyze_one(rec: SessionRecord) -> SessionRecord:
     rec.tool_calls_by_name = dict(Counter(c.name for c in rec.tool_calls).most_common())
     rec.repeated_identical, max_consec = repeat_stats(rec.tool_calls)
     rec.extra["max_consecutive"] = max_consec
+    rec.extra["loop_detected"] = loop_detected(rec.tool_calls)
     rec.longest_turn_steps = longest_turn(rec)
     if not rec.steps:
         rec.steps = rec.assistant_msgs + len(rec.tool_calls)
@@ -234,6 +251,7 @@ def record_to_cache(rec: SessionRecord) -> dict:
     extra["tool_calls_n"] = len(rec.tool_calls) if rec.tool_calls else int(extra.get("tool_calls_n", 0) or 0)
     if "max_consecutive" not in extra:
         extra["max_consecutive"] = repeat_stats(rec.tool_calls)[1] if rec.tool_calls else 0
+    extra.setdefault("loop_detected", loop_detected(rec.tool_calls))
     d["extra"] = extra
     d["cache_version"] = CACHE_VERSION
     return d

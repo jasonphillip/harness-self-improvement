@@ -17,8 +17,7 @@ Turn = user line that is a real prompt: not isMeta, not a tool_result line, not 
 (`<command-name>/clear</command-name>` …), non-empty after stripping <system-reminder> blocks, and not a
 sidechain line inside a main-session file (old-format inline subagents).
 
-Streaming: the store is ~850 MB on host1; tool_result lines without `"is_error":true` are counted without
-json-parsing (they carry the bulk), everything else is parsed. Tool OUTPUT is never copied into records.
+Streaming: tool results are parsed to compute bounded result signatures. Tool OUTPUT is never copied into records.
 State: `state[path] = {"mtime": float, "record": <to_dict + derived>}` — unchanged files are replayed from
 the cached record (extra.cached=True) and never re-read.
 """
@@ -51,6 +50,20 @@ _GENERIC_DENIAL_RX = re.compile(r"\bdenied\b", re.I)
 _DONE_RX = re.compile(r"verified_done_gate.{0,100}\b(?:passed|pass|success)\b", re.I | re.S)
 _INTERRUPT = "[Request interrupted by user"
 _HEALTH = "-home-user-projects-private-project"
+_ERROR_TOKEN_RX = re.compile(
+    r"Traceback|\bError\b|error:|denied|not found|No such|failed|FAILED|Permission|exit code 12[6-8]|command not found|Blocked",
+    re.I,
+)
+
+
+def result_signature(text: str) -> str:
+    """Fingerprint bounded result sections without retaining tool output."""
+    sample = text[:1500] + str(len(text)) + text[-300:]
+    return hashlib.sha256(sample.encode("utf-8", "replace")).hexdigest()
+
+
+def bash_error_result(text: str) -> bool:
+    return bool(_ERROR_TOKEN_RX.search(text))
 
 # Local/builtin slash commands are not model turns.
 BUILTIN_COMMANDS = {
@@ -196,14 +209,6 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
             n_lines += 1
             if len(line) < 2:
                 continue
-            # fast path: bulk tool_result lines without an error flag need no parse
-            if ('"type":"tool_result"' in line and '"is_error":true' not in line and '"type":"user"' in line
-                    and not _DENIAL_RX.search(line) and not _DONE_RX.search(line)):
-                n_tool_result_lines += 1
-                m = _TS_RX.search(line)
-                if m:
-                    last_ts = m.group(1)
-                continue
             try:
                 o = json.loads(line)
             except Exception:
@@ -273,14 +278,18 @@ def parse_file(path: Path, subagent: Optional[bool] = None) -> SessionRecord:
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
                         is_tool_result = True
-                        result_text = _prompt_text(b.get("content"))[:2000]
+                        result_text = _prompt_text(b.get("content"))
                         if _DENIAL_RX.search(result_text) or (b.get("is_error") and _GENERIC_DENIAL_RX.search(result_text)):
                             denied += 1
                         if _DONE_RX.search(result_text):
                             verified_done = True
                         tc = by_id.get(str(b.get("tool_use_id")))
                         err = bool(b.get("is_error"))
+                        if tc is not None and tc.name in {"Bash", "bash"} and err:
+                            err = bash_error_result(result_text)
                         if tc is not None:
+                            tc.is_error_result = bool(b.get("is_error"))
+                            tc.result_sig = result_signature(result_text)
                             if err and tc.ok is not False:
                                 rec.tool_errors += 1
                             tc.ok = (not err) if tc.ok is None else (tc.ok and not err)

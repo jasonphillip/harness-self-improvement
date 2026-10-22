@@ -43,7 +43,8 @@ from typing import Iterator, Optional
 
 from .model import SessionRecord, ToolCall
 from .redact import redact_prompt
-from .reader_claude import args_hash, _parse_ts
+from .reader_claude import args_hash, _parse_ts, result_signature
+from .trace_sources import iter_codex_paths, open_jsonl
 
 DEFAULT_ROOT = os.path.expanduser("~/.codex/sessions")
 
@@ -195,7 +196,8 @@ def parse_file(path: Path) -> SessionRecord:
     compactions = 0
     raw_names: Counter = Counter()
 
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    completed_errors: set[str] = set()
+    with open_jsonl(path) as fh:
         for line in fh:
             n_lines += 1
             if len(line) < 2:
@@ -230,6 +232,17 @@ def parse_file(path: Path) -> SessionRecord:
                 continue
             if t == "event_msg":
                 pt = p.get("type")
+                if pt == "item_completed":
+                    item = p.get("item") or {}
+                    if isinstance(item, dict) and item.get("type") in {"CommandExecution", "FileChange"} and item.get("status") == "failed":
+                        item_id = str(item.get("id") or f"line{n_lines}")
+                        if item_id not in completed_errors:
+                            completed_errors.add(item_id)
+                            rec.tool_errors += 1
+                            if rec.tool_calls:
+                                rec.tool_calls[-1].ok = False
+                                rec.tool_calls[-1].is_error_result = True
+                    continue
                 if pt == "user_message":
                     if item_open:
                         item_open = False
@@ -250,11 +263,13 @@ def parse_file(path: Path) -> SessionRecord:
                         if err and tc.ok is not False:
                             rec.tool_errors += 1
                         tc.ok = (not err) if tc.ok is None else (tc.ok and not err)
+                        tc.is_error_result = tc.is_error_result or err
                 elif pt == "patch_apply_end":
                     tc = by_call.get(str(p.get("call_id")))
                     if tc is not None and p.get("success") is False and tc.ok is not False:
                         rec.tool_errors += 1
                         tc.ok = False
+                        tc.is_error_result = True
                 elif pt == "context_compacted":
                     compactions += 1
                 continue
@@ -297,10 +312,12 @@ def parse_file(path: Path) -> SessionRecord:
             if pt in _OUTPUT_TYPES:
                 tc = by_call.get(str(p.get("call_id")))
                 if tc is not None:
+                    tc.result_sig = result_signature(_output_text(p.get("output")))
                     err = _output_is_error(p.get("output"))
                     if err is True and tc.ok is not False:
                         rec.tool_errors += 1
                         tc.ok = False
+                        tc.is_error_result = True
                     elif err is False and tc.ok is None:
                         tc.ok = True
                 continue
@@ -332,11 +349,7 @@ def iter_files(root: str) -> Iterator[Path]:
     if rootp.is_file():
         yield rootp
         return
-    for dirpath, dirnames, filenames in os.walk(rootp):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for fn in filenames:
-            if fn.startswith("rollout-") and fn.endswith(".jsonl"):
-                yield Path(dirpath) / fn
+    yield from iter_codex_paths([rootp])
 
 
 def iter_sessions(root: str = DEFAULT_ROOT, since: Optional[datetime] = None,

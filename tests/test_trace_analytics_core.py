@@ -40,13 +40,13 @@ def _claude_lines(session="abcdef12-0000-0000-0000-000000000000", cwd="/home/u/p
     def tres(tid, err=False, ts="2026-08-20T10:00:05.000Z"):
         return {**base, "type": "user", "timestamp": ts, "toolUseResult": "x",
                 "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
-                                                          "is_error": err, "content": "TOOL OUTPUT MUST NOT LEAK"}]}}
+                                                          "is_error": err, "content": "Error: TOOL OUTPUT MUST NOT LEAK"}]}}
     # turn 1: one assistant message split into thinking + text + tool_use (same message id)
     L.append(asst("m1", [{"type": "thinking", "thinking": "…"}]))
     L.append(asst("m1", [{"type": "text", "text": "on it"}]))
     L.append(asst("m1", [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/a"}}]))
     L.append(tres("t1"))
-    L.append(asst("m2", [{"type": "text", "text": "done"}], inp=2000, cr=150000, cc=1000, out=20))
+    L.append(asst("m2", [{"type": "text", "text": "done"}], inp=2000, cr=600000, cc=1000, out=20))
     # turn 2
     L.append({**base, "type": "user", "timestamp": "2026-08-20T10:01:00.000Z",
               "message": {"role": "user", "content": [{"type": "text", "text": "now run tests"}]}})
@@ -125,7 +125,7 @@ def test_redact_basic():
 
 def test_repeat_stats_and_flags(monkeypatch=None):
     calls = [ToolCall("Bash", "h1", 1), ToolCall("Bash", "h1", 1), ToolCall("Read", "h2", 1),
-             ToolCall("Bash", "h1", 2), ToolCall("Bash", "h1", 2), ToolCall("Bash", "h1", 2)]
+             ToolCall("Bash", "h1", 2, result_sig="stable"), ToolCall("Bash", "h1", 2, result_sig="stable"), ToolCall("Bash", "h1", 2, result_sig="stable")]
     assert core.repeat_stats(calls) == (5, 3)
     rec = SessionRecord(harness="claude", session_id="s", path="p", tool_calls=calls, assistant_msgs=2,
                         tool_errors=0, max_input_tokens=10)
@@ -141,21 +141,21 @@ def test_repeat_stats_and_flags(monkeypatch=None):
     r3 = SessionRecord(harness="claude", session_id="s3", path="p",
                        tool_calls=[ToolCall("Bash", f"x{i}", 1) for i in range(4)], tool_errors=1)
     core.analyze_one(r3)
-    assert "ERROR_HEAVY" in r3.flags
-    r4 = SessionRecord(harness="claude", session_id="s4", path="p", max_input_tokens=150001, steps=61)
+    assert "ERROR_HEAVY" not in r3.flags
+    r4 = SessionRecord(harness="claude", session_id="s4", path="p", max_input_tokens=550001, steps=501)
     core.analyze_one(r4)
     assert r4.flags == ["CONTEXT_HEAVY", "MANY_STEPS"]
 
 
 def test_threshold_env_override():
     core.reload_thresholds({"TA_LONG_TURN": "2", "TA_CTX_TOKENS": "bad"})
-    assert core.THRESHOLDS["LONG_TURN"] == 2 and core.THRESHOLDS["CTX_TOKENS"] == 150000
+    assert core.THRESHOLDS["LONG_TURN"] == 2 and core.THRESHOLDS["CTX_TOKENS"] == 550000
     rec = SessionRecord(harness="claude", session_id="s", path="p",
                         tool_calls=[ToolCall("Read", "a", 1), ToolCall("Read", "b", 1), ToolCall("Read", "c", 1)])
     core.analyze_one(rec)
     assert "LONG_TURN" in rec.flags
     core.reload_thresholds({})
-    assert core.THRESHOLDS["LONG_TURN"] == 15
+    assert core.THRESHOLDS["LONG_TURN"] == 120
 
 
 def test_reasoning_heavy_flag_and_float_threshold():
@@ -231,7 +231,7 @@ def test_reader_claude_end_to_end():
         assert m.assistant_msgs == 6, m.assistant_msgs    # m1 (3 lines, one message), m2, m30..m32, m4
         assert len(m.tool_calls) == 4 and m.tool_errors == 2
         assert m.steps == 10
-        assert m.max_input_tokens == 153000
+        assert m.max_input_tokens == 603000
         assert m.total_output_tokens == 10 + 20 + 3 * 10 + 10
         assert "sk-ant" not in m.first_prompt and "<REDACTED:anthropic_key>" in m.first_prompt
         assert m.first_prompt.startswith("fix the build")
@@ -319,31 +319,31 @@ def test_cache_reflag_with_current_thresholds():
         rec = SessionRecord(harness="claude", session_id="cafe0000-1", path="/x/a.jsonl", turns=1, assistant_msgs=2)
         rec.tool_calls = [ToolCall(name="Bash", args_hash=f"h{i}", turn=1) for i in range(20)]
         core.analyze([rec])
-        assert rec.longest_turn_steps == 20 and "LONG_TURN" in rec.flags and "LOOP" not in rec.flags
+        assert rec.longest_turn_steps == 20 and "LONG_TURN" not in rec.flags and "LOOP" not in rec.flags
         cached = core.record_to_cache(rec)
         assert cached["cache_version"] == core.CACHE_VERSION and core.cache_record_ok(cached)
         assert cached["extra"]["tool_calls_n"] == 20 and cached["extra"]["max_consecutive"] == 1
-        # same thresholds: replay keeps the flag
+        core.reload_thresholds({"TA_LONG_TURN": "10"})
         r2 = core.record_from_dict(json.loads(json.dumps(cached)))
         r2.extra["cached"] = True
         core.analyze([r2])
-        assert r2.flags == rec.flags and r2.tool_calls == []
+        assert "LONG_TURN" in r2.flags and r2.tool_calls == []
         # raised threshold: replay drops the flag without re-parsing
         core.reload_thresholds({"TA_LONG_TURN": "999999"})
         r3 = core.record_from_dict(json.loads(json.dumps(cached)))
         r3.extra["cached"] = True
         core.analyze([r3])
         assert "LONG_TURN" not in r3.flags, r3.flags
-        # lowered LOOP threshold: the stored max_consecutive / repeated_identical drive the re-flag
+        # Argument-only repetition cannot become a result-confirmed loop.
         core.reload_thresholds({"TA_LOOP_CONSEC": "1"})
         r4 = core.record_from_dict(json.loads(json.dumps(cached)))
         r4.extra["cached"] = True
         core.analyze([r4])
-        assert "LOOP" in r4.flags
+        assert "LOOP" not in r4.flags
         # stale cache entries (older cache_version / missing re-flag inputs) are NOT replayed
         stale = dict(cached); stale["cache_version"] = 1
         assert not core.cache_record_ok(stale)
-        stale2 = json.loads(json.dumps(cached)); stale2["extra"].pop("max_consecutive")
+        stale2 = json.loads(json.dumps(cached)); stale2["extra"].pop("loop_detected")
         assert not core.cache_record_ok(stale2)
         # end-to-end through the reader: a v1 entry in state is re-parsed, a v2 entry is replayed + re-flagged
         core.reload_thresholds({})

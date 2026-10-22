@@ -21,6 +21,8 @@ class ToolCall:
     turn: int               # 1-based index of the user turn this call belongs to
     ok: Optional[bool] = None   # False if the tool result was an error; None if unknown
     ts: Optional[str] = None    # ISO timestamp if known
+    result_sig: Optional[str] = None  # bounded fingerprint; never stores result text
+    is_error_result: bool = False      # raw result marker for immediate-retry detection
 
 @dataclass
 class SessionRecord:

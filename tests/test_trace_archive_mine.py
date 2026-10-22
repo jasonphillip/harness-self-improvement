@@ -22,6 +22,10 @@ def trace(path: Path, sid: str, month: str, project: str = '/projects/demo', rep
         rows.append({'type': 'assistant', 'sessionId': sid, 'cwd': project, 'timestamp': ts,
                      'message': {'id': f'm{n}', 'role': 'assistant', 'content': [
                          {'type': 'tool_use', 'id': f't{n}', 'name': 'Bash', 'input': {'command': 'false'}}]}})
+        rows.append({'type': 'user', 'sessionId': sid, 'cwd': project, 'timestamp': ts,
+                     'message': {'role': 'user', 'content': [
+                         {'type': 'tool_result', 'tool_use_id': f't{n}', 'is_error': True,
+                          'content': 'Error: command failed'}]}})
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
 

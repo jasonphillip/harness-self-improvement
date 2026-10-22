@@ -4,12 +4,39 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from itertools import chain
 from pathlib import Path
 
 from . import behaviour_judge, prefix_replay, replay
 from .privacy import is_private_session
+from .trace_sources import iter_codex_paths, open_jsonl
 
 LOG = Path.home() / ".local/state/trace-locate.jsonl"
+
+
+def _codex_judge_rows(rows):
+    """Map visible Codex events to the Claude-shaped events used by the locator."""
+    mapped = []
+    for row in rows:
+        payload = row.get("payload") or {}
+        ts = row.get("timestamp")
+        if row.get("type") == "event_msg" and payload.get("type") == "user_message":
+            mapped.append({"type": "user", "timestamp": ts, "message": {"content": str(payload.get("message") or "")}})
+        elif row.get("type") == "response_item":
+            kind = payload.get("type")
+            if kind in {"function_call", "custom_tool_call"}:
+                mapped.append({"type": "assistant", "timestamp": ts, "message": {"content": [{
+                    "type": "tool_use", "name": payload.get("name"), "id": payload.get("call_id")}]}})
+            elif kind == "message" and payload.get("role") == "assistant":
+                content = payload.get("content") or []
+                text = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+                mapped.append({"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": text}]}})
+        elif row.get("type") == "event_msg" and payload.get("type") == "item_completed":
+            item = payload.get("item") or {}
+            if item.get("status") == "failed":
+                mapped.append({"type": "user", "timestamp": ts, "message": {"content": [{
+                    "type": "tool_result", "is_error": True, "content": "failed"}]}})
+    return mapped
 
 
 def locate(slug, sessions=5, max_checks=30, *, live=None, archive=None, out=LOG, runner=None):
@@ -33,19 +60,37 @@ def locate(slug, sessions=5, max_checks=30, *, live=None, archive=None, out=LOG,
     out.touch(mode=0o600, exist_ok=True)
     os.chmod(out, 0o600)
     seen = set()
-    for path in prefix_replay._sources(Path(live or prefix_replay.LIVE), Path(archive or prefix_replay.ARCHIVE)):
+    codex_root = Path(os.environ.get("TRACE_CODEX_ROOT", str(Path.home() / ".codex/sessions")))
+    paths = chain(prefix_replay._sources(Path(live or prefix_replay.LIVE), Path(archive or prefix_replay.ARCHIVE)),
+                  iter_codex_paths([codex_root]))
+    for path in paths:
         if visited >= sessions or checked >= 150:
             break
-        key = next((session for session in wanted if path.stem.lower().startswith(session)), None)
+        codex = path.name.startswith("rollout-")
+        key = next((session for session in wanted if
+                    (session in path.name.lower() if codex else path.stem.lower().startswith(session))), None)
         if key is None or key in seen or is_private_session(path) or "subagents" in path.parts or path.name.startswith("agent-"):
             continue
-        project = prefix_replay._project_header(path)
+        project = None if codex else prefix_replay._project_header(path)
+        if codex:
+            try:
+                with open_jsonl(path) as stream:
+                    header = next((json.loads(line) for line in stream if '"session_meta"' in line), None)
+                cwd = (header or {}).get("payload", {}).get("cwd")
+                if not cwd:
+                    continue
+                project = Path(cwd)
+            except (OSError, ValueError):
+                continue
         if project is None or is_private_session(project) or is_private_session(project.resolve()):
             continue
         try:
-            rows = [json.loads(line) for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
+            with open_jsonl(path) as stream:
+                rows = [json.loads(line) for line in stream]
         except (OSError, ValueError):
             continue
+        if codex:
+            rows = _codex_judge_rows(rows)
         seen.add(key)
         visited += 1
         numbers = behaviour_judge.turn_numbers(rows)
@@ -59,13 +104,13 @@ def locate(slug, sessions=5, max_checks=30, *, live=None, archive=None, out=LOG,
             kwargs = {"runner": runner} if runner is not None else {}
             verdict, error = behaviour_judge.call(prompt, cfg, **kwargs)
             checked += 1
-            moment = {"slug": slug, "session": path.stem, "turn": numbers[index],
+            moment = {"slug": slug, "session": key if codex else path.stem, "turn": numbers[index],
                       "line": index + 1, "selector": kind,
                       "violated": verdict.get("violated") if verdict else None, "error": error}
             with out.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(moment) + "\n")
             if verdict and verdict["violated"] is True:
-                case = {"session": path.stem, "turn": numbers[index], "located_by": "judge"}
+                case = {"session": key if codex else path.stem, "turn": numbers[index], "located_by": "judge"}
                 from importlib.util import module_from_spec, spec_from_file_location
                 script = Path(__file__).resolve().parents[2] / "skills/trace-triage/scripts/apply_lessons.py"
                 spec = spec_from_file_location("trace_apply_lessons", script)
