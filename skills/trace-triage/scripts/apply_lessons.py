@@ -243,6 +243,26 @@ def queue_decisions(text: str, bullets: list[str], today: str, source: str) -> t
     return text, queued
 
 
+def queue_sweep(bullets: list[str], source: str, dry_run: bool, store=None) -> int:
+    """Put the decisions in the weekly sweep's store, the one queue the owner answers (2026-11-30).
+
+    An item that is still open there is not asked again; the store matches by id.
+    """
+    from lib.weekly_sweep.decisions import Store  # same repo; imported late so a file queue needs no yaml
+    store = store or Store()
+    rows = []
+    for bullet in bullets:
+        text = bullet.strip()
+        question = text if text.endswith("?") else f"Make this change from the weekly lesson review: {text.rstrip('.')}?"
+        rows.append({"id": ("lesson-" + slugify(text))[:100].rstrip("-"), "question": question,
+                     "context": f"Proposed by the weekly lesson review ({source}). Yes makes the change in the next sweep run.",
+                     "options": ["yes", "no"]})
+    if dry_run:
+        known = store.fold(expire=False)
+        return sum(row["id"] not in known for row in rows)
+    return store.ask(rows, source)
+
+
 def write_changed(path: Path, content: str, dry_run: bool, atomic: bool = False) -> None:
     if path.exists() and path.read_text(encoding="utf-8") == content:
         return
@@ -299,7 +319,8 @@ def main(argv=None) -> int:
     ap.add_argument("triage_file", nargs="?", help="triage-<date>.md; default: most recent")
     ap.add_argument("--wiki", default=str(Path.home() / "trace-wiki"))
     ap.add_argument("--rules-dir", help="default: <wiki>/lessons/rules")
-    ap.add_argument("--decisions", help="default: <wiki>/DECISIONS.md")
+    ap.add_argument("--decisions", help="a file path, or the word 'sweep' for the weekly sweep's decision store; "
+                                        "default: <wiki>/DECISIONS.md")
     ap.add_argument("--max-universal", type=int, default=12)
     ap.add_argument("--dry-run", action="store_true", help="report what would be written, write nothing")
     ap.add_argument("--no-ab-gate", action="store_true", help="restore eligibility-only promotion")
@@ -310,7 +331,8 @@ def main(argv=None) -> int:
 
     wiki = Path(a.wiki).expanduser()
     rules_dir = Path(a.rules_dir).expanduser() if a.rules_dir else wiki / "lessons/rules"
-    decisions_path = Path(a.decisions).expanduser() if a.decisions else wiki / "DECISIONS.md"
+    to_sweep = a.decisions == "sweep"
+    decisions_path = Path(a.decisions).expanduser() if a.decisions and not to_sweep else wiki / "DECISIONS.md"
     triage_path = Path(a.triage_file).expanduser() if a.triage_file else find_latest_triage(wiki)
     if not triage_path or not triage_path.is_file():
         print(f"no triage file found (looked in {wiki / 'claude-auto/trace-triage'})", file=sys.stderr)
@@ -465,10 +487,13 @@ def main(argv=None) -> int:
     evictable = sum(is_evictable(row, today) for row in ledger.values())
     pending = sum(row["state"] == "pending" for row in ledger.values())
 
-    decisions = decisions_path.read_text(encoding="utf-8") if decisions_path.exists() else "# Decisions\n"
-    decisions, queued = queue_decisions(decisions, extract_decisions(text) + codex_decisions, today, triage_path.stem)
-    if queued:
-        write_changed(decisions_path, decisions, a.dry_run)
+    if to_sweep:
+        queued = queue_sweep(extract_decisions(text) + codex_decisions, triage_path.stem, a.dry_run)
+    else:
+        decisions = decisions_path.read_text(encoding="utf-8") if decisions_path.exists() else "# Decisions\n"
+        decisions, queued = queue_decisions(decisions, extract_decisions(text) + codex_decisions, today, triage_path.stem)
+        if queued:
+            write_changed(decisions_path, decisions, a.dry_run)
     write_changed(ledger_path, json.dumps(ledger, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
                   a.dry_run, atomic=True)
     rebuild_rules(ledger, rules_dir, a.dry_run)

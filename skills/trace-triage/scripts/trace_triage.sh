@@ -536,8 +536,16 @@ fi
 write_changelog
 
 # --- 6) apply lessons; a failed apply must not turn a completed triage into a failed run -------
+# Decisions for the owner go to the weekly sweep's store, the one queue he answers (2026-11-30). A run on
+# another wiki (a test world) keeps the old file queue, so a test never writes to the live store.
+DECISIONS_ARGS=()
+if [[ -n "${TRACE_TRIAGE_DECISIONS:-}" ]]; then
+  DECISIONS_ARGS=(--decisions "$TRACE_TRIAGE_DECISIONS")
+elif [[ "$WIKI" == "$HOME/trace-wiki" ]]; then
+  DECISIONS_ARGS=(--decisions sweep)
+fi
 if [[ "$NO_APPLY" -eq 0 ]]; then
-  if APPLY_OUTPUT="$("$PY" "$REPO/skills/trace-triage/scripts/apply_lessons.py" "$RESULT_FILE" --wiki "$WIKI" 2>&1)"; then
+  if APPLY_OUTPUT="$("$PY" "$REPO/skills/trace-triage/scripts/apply_lessons.py" "$RESULT_FILE" --wiki "$WIKI" "${DECISIONS_ARGS[@]}" 2>&1)"; then
     printf '%s\n' "$APPLY_OUTPUT"
     APPLY_SUMMARY="$(printf '%s\n' "$APPLY_OUTPUT" | sed -n '/^applied: /p')"
     if [[ -n "$APPLY_SUMMARY" ]]; then
