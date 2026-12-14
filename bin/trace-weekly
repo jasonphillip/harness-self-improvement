@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The user-manager PATH has no ~/.local/bin, where `claude` lives; replay starts bare `claude`.
+# Appended, so a test stub earlier on PATH still wins.
+PATH="$PATH:$HOME/.local/bin"
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 "${TRACE_WEEKLY_ANALYTICS:-$REPO/bin/trace-analytics}" --all-formats --since 7d
 "${TRACE_WEEKLY_TRIAGE:-$REPO/bin/trace-triage}"
