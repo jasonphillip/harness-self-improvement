@@ -153,3 +153,41 @@ def test_effect_summary_pending_count_stays_one_line(tmp_path):
     module().refresh_pending_summary(tmp_path)
     assert summary.read_text().splitlines() == ["helping: 0", "not helping: 0", "not yet measurable: 1",
                                                 "pending: 1", "evicted this week: 0"]
+
+
+def _draft_fixture(tmp_path, monkeypatch, oracle_json):
+    wiki = tmp_path / "wiki"
+    rules = wiki / "lessons/rules"
+    rules.mkdir(parents=True)
+    rows = {"draft-rule": {"state": "pending", "pending_reason": "needs scenario", "rule": "Check result.", "title": "Draft"}}
+    (rules / "ledger.json").write_text(json.dumps(rows))
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    seen = tmp_path / "prompt.txt"
+    answer = ('{"id":"draft-1","slug":"draft-rule","setup":{},"prompt":"Do it.",'
+              '"allowed_tools":["Read"],"oracle":' + oracle_json + ',"runs":3}')
+    codex = tmp_path / "codex"
+    codex.write_text("#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = '-o' ]; then shift; out=$1; fi; shift; done\n"
+                     f"cat > '{seen}'\nprintf '%s' '{answer}' > \"$out\"\n")
+    codex.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    return wiki, scenarios, seen
+
+
+def test_draft_prompt_names_the_oracle_fields(tmp_path, monkeypatch):
+    # 2026-12-22: the prompt named no oracle field, so engines answered {"type": ..., "criteria": ...}
+    # and every weekly draft since 2026-10-12 failed validation.
+    wiki, scenarios, seen = _draft_fixture(tmp_path, monkeypatch, '{"kind":"judged","question":"Did it check?"}')
+    assert module().main(["draft", "--wiki", str(wiki), "--scenarios-dir", str(scenarios)]) == 0
+    prompt = seen.read_text()
+    for field in ('"kind"', '"allowed_lines"', '"question"'):
+        assert field in prompt, field
+    assert (scenarios / "proposed/draft-rule.json").exists()
+
+
+def test_draft_failure_log_states_the_reason(tmp_path, monkeypatch, capsys):
+    wiki, scenarios, _ = _draft_fixture(tmp_path, monkeypatch, '{"type":"judged","criteria":["x"]}')
+    assert module().main(["draft", "--wiki", str(wiki), "--scenarios-dir", str(scenarios)]) == 0
+    err = capsys.readouterr().err
+    assert "scenario draft failed: draft-rule: ValueError: scenario oracle" in err
+    assert not (scenarios / "proposed/draft-rule.json").exists()
