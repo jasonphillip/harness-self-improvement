@@ -6,7 +6,7 @@ I'll say that first. The loop loaded 11 rules, and one of them shows a drop I ca
 
 What I think is worth your time is the pipeline that showed all of this. It reads real sessions from four harnesses, writes rules, gates them, and replays the failed sessions with and without each rule. I built it alone from August to October 2026, using LLMs, on NVIDIA DGX Spark machines. The replay first ran on 8 October 2026. The closest published study I have found was submitted 15 days later and reports the same result on five cases.
 
-The repository was private until 23 December 2026, when I made it public. The commit history keeps the original dates and starts on 22 August 2026.
+The repository was private until 23 December 2026, when I made it public. The commit history keeps the original dates. The first commit of the loop is dated 22 August 2026.
 
 ![Three tracked mistakes per 100 sessions by month, February to October 2026. One rate reached zero in September, before its rule was loaded in October.](docs/media/mistake-rate-by-month.png)
 
@@ -62,7 +62,7 @@ TRACE_WIKI=examples/wiki TRACE_REPLAY_STATE=/tmp/replay.jsonl bin/trace-triage r
 | Date | What |
 |---|---|
 | 2026-08-19 | weekly review starts on the local-model harness |
-| 2026-08-22 | first commit here: session readers for four harnesses |
+| 2026-08-22 | first commit of the loop: session readers for four harnesses |
 | 2026-08-25 | nightly Terminal-Bench run starts, and the patch proposer follows on 28 August |
 | 2026-10-01 | rules load into the harness automatically |
 | 2026-10-03 | gate for new rules |
