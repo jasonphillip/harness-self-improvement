@@ -65,7 +65,7 @@ The replay is the part I would keep. It showed me which rules I can drop. The re
 It needs Python 3 (tested on 3.13) and the packages in `requirements-dev.txt`.
 
 ```bash
-python3 -m pytest -q skills/trace-triage tests evals/harness-v1/scripts    # 348 tests
+python3 -m pytest -q skills/trace-triage tests evals/harness-v1/scripts    # 361 tests
 bin/trace-analytics --format claude --root examples/claude-projects --since all --dry-run --no-cache --no-judge
 bin/trace-analytics --format claude --since 7d --dry-run --no-judge        # your own Claude Code sessions
 python3 results/recount_sessions.py --out /tmp/recount                     # who started your sessions

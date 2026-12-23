@@ -47,6 +47,16 @@ except ImportError:  # loaded standalone (spec_from_file_location)
     from model import SessionRecord, ToolCall  # type: ignore
 
 HARNESS = "dsh"
+
+
+def _result_sig(result) -> str:
+    """Fingerprint of one tool result, in the shape of reader_claude.result_signature. The result itself is not kept.
+
+    Added 2026-12-23: without it a run of equal calls with equal results was not flagged as a loop for this harness.
+    """
+    text = result if isinstance(result, str) else json.dumps(result, sort_keys=True, default=str)
+    sample = text[:1500] + str(len(text)) + text[-300:]
+    return hashlib.sha256(sample.encode("utf-8", "replace")).hexdigest()
 FIRST_PROMPT_MAX = 500
 SESSION_FILE_NAMES = ("session.jsonl.zstd", "session.jsonl")
 
@@ -218,6 +228,7 @@ def parse_session(path: str) -> Optional[SessionRecord]:
     calls: dict[str, ToolCall] = {}     # callId → ToolCall (tool/call authoritative; tool-call parts fallback)
     call_order: list[str] = []
     results: dict[str, bool] = {}       # callId → ok
+    result_sigs: dict[str, str] = {}    # callId → fingerprint of the result (the result itself is dropped)
     anon = 0
 
     def _bump_turn_steps(n=1):
@@ -308,6 +319,7 @@ def parse_session(path: str) -> Optional[SessionRecord]:
                     is_err = True
                 if cid:
                     results[cid] = not bool(is_err) if is_err is not None else results.get(cid, None)
+                    result_sigs[cid] = _result_sig(p.get("content") if p.get("content") is not None else p.get("error"))
         elif t == "turn/end":
             if ((d.get("reason") or {}).get("kind")) == "error":
                 turn_error_ends += 1
@@ -331,8 +343,10 @@ def parse_session(path: str) -> Optional[SessionRecord]:
         tc = calls[cid]
         if cid in results:
             tc.ok = results[cid]
+            tc.is_error_result = tc.ok is False
             if tc.ok is False:
                 tool_errors += 1
+        tc.result_sig = result_sigs.get(cid)
         tool_calls.append(tc)
 
     started_ms = header.get("createdAt")

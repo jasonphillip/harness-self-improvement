@@ -54,6 +54,16 @@ from typing import Iterator, Optional
 
 from .model import SessionRecord, ToolCall
 
+
+def _result_sig(result) -> str:
+    """Fingerprint of one tool result, in the shape of reader_claude.result_signature. The result itself is not kept.
+
+    Added 2026-12-23: without it a run of equal calls with equal results was not flagged as a loop for this harness.
+    """
+    text = result if isinstance(result, str) else json.dumps(result, sort_keys=True, default=str)
+    sample = text[:1500] + str(len(text)) + text[-300:]
+    return hashlib.sha256(sample.encode("utf-8", "replace")).hexdigest()
+
 try:  # shared redactor (written by the core agent); fall back to a local minimal copy of its rules
     from .redact import redact_prompt
 except Exception:  # pragma: no cover - only when redact.py is absent
@@ -318,9 +328,11 @@ def parse_session(conn: sqlite3.Connection, srow: sqlite3.Row, db_path: str,
                 ok = None
                 pending += 1
             tstart = (state.get("time") or {}).get("start")
+            result = state.get("error") if status == "error" else state.get("output") if status == "completed" else None
             rec.tool_calls.append(ToolCall(
                 name=str(p.get("tool") or "?"), args_hash=args_hash(state.get("input")),
-                turn=tk, ok=ok, ts=_iso(tstart) if tstart else _iso(tc_ms)))
+                turn=tk, ok=ok, ts=_iso(tstart) if tstart else _iso(tc_ms),
+                result_sig=_result_sig(result) if result is not None else None, is_error_result=status == "error"))
         if has_reasoning:
             reasoning_msgs += 1
 
