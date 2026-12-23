@@ -1,6 +1,15 @@
 # The data I have
 
-This page lists the data behind this repository and the additional data I have, from December 2022 to December 2026.
+My record of working with LLMs runs from December 2022 to December 2026.
+
+## Starting point and progression
+
+I started in December 2022, and I came from blue-collar work. I worked as an independent contractor and I hold the IP. I had no coworkers to ask, and I learned the technical material inside the recorded LLM sessions. At times I went over a year without talking to outside specialists, because of government proposal policy.
+
+- From December 2022 to mid 2023 I was in data science school, where I learned statistics, machine learning, Python and R.
+- From July to September 2023 I built a production AWS data pipeline for an asset manager.
+- From May 2024 to July 2025 I built AI software for a satellite star tracker.
+- From summer 2025 to December 2026 I built a quantum sensor controller on an FPGA. The work holds a simulator, edge ML models, a multi-repository orchestrator and headless automation of the vendor toolchain on Windows, driven from Linux. The PolarFire SoC FPGA bitstream, the JTAG programming log and the 8-hour board run are in [`agent-run-hardware-lab`](https://github.com/jasonphillip/agent-run-hardware-lab).
 
 ## The harness
 
@@ -14,40 +23,26 @@ My agent harness is the instructions, skills, hooks and settings that my coding 
 | Local-model harness | 81 | 12 August 2026 | 13 October 2026 |
 | [`polarfire-agent-skills`](https://github.com/jasonphillip/polarfire-agent-skills), public | 71 | 12 October 2026 | 20 November 2026 |
 
-The [loop in this repository](../README.md) writes harness rules from my coding-agent sessions. It wrote 33 lessons and loaded 11 of them as rules, and 8 of the 11 were removed later. The tests are 84 runs, half with a rule in the agent's context and half without (8 October and 23 December 2026). Each one is a row in [`results/`](../results/README.md).
+The [loop in this repository](../README.md) writes harness rules from my coding-agent sessions. It wrote 33 lessons, which are draft rules, and loaded 11 of them as rules. Of the 11, 8 were removed later. The tests are 84 runs, half with a rule in the agent's context and half without (8 October and 23 December 2026). Each one is a row in [`results/`](../results/README.md).
 
-## Additional data, mostly not used yet
+## Prompts, trajectories and artifacts
 
-The loop has read one part of this data, the Claude Code and Codex sessions.
+I typed 35,008 turns in five tools, and the record holds the replies.
 
-| Layer | What it holds | Dates |
-|---|---|---|
-| Prompts and replies in five tools | 35,008 turns that I typed, with the replies, in ChatGPT, Claude on the web, Gemini, Codex and Claude Code, all on the same projects | 21 December 2022 to 28 October 2026 |
-| Raw tool trajectories of two CLI harnesses | 8,086 Claude Code session files (7.4 GB) and 2,515 Codex CLI rollout files (2.2 GB uncompressed), with tool calls, diffs, command output, subagent runs, refused tool calls and my interrupts | 19 October 2025 to 23 December 2026 |
-| Artifacts and physical ground truth | software from two contracts, a rated R&D proposal, and the PolarFire SoC FPGA bitstream, programming log and 8-hour board run in [`agent-run-hardware-lab`](https://github.com/jasonphillip/agent-run-hardware-lab) | July 2023 to December 2026 |
+| Tool | Turns I typed | In | First | Last |
+|---|---:|---|---|---|
+| ChatGPT | 19,425 | 4,779 conversations | 21 December 2022 | 20 October 2026 |
+| Claude on the web | 4,004 | 612 conversations | 2 August 2023 | 17 October 2026 |
+| Gemini | 3,065 | one record per prompt | 31 December 2024 | 17 October 2026 |
+| Claude Code | 7,707 | 1,009 sessions | 23 February 2026 | 28 October 2026 |
+| Codex | 807 | 75 sessions | 19 October 2025 | 28 October 2026 |
 
-The Claude Code files are 3,562 main session files and 4,524 subagent and workflow files, with 198,873 distinct tool calls. They come from DGX Spark 2 (5,154 files), DGX Spark 1 (2,824), a MacBook Air (55) and the Windows FPGA build PC (53). The Codex files hold 40,663 distinct tool calls. I interrupted the agent mid-run at least once in 262 of the Claude Code session files that I started. The same folders hold 859 agent memory files.
+The table counts the sessions that I started, to the dates in the last column.
 
-## Compared with other records
+The record holds 8,086 Claude Code `.jsonl` session files (7.4 GB) from 23 February to 23 December 2026. They are 3,562 main session files and 4,524 subagent and workflow files, with 198,873 distinct tool calls. They come from two NVIDIA DGX Spark machines, DGX Spark 2 (5,154 files) and DGX Spark 1 (2,824), from a MacBook Air (55) and from the Windows FPGA build PC (53). I interrupted the agent mid-run at least once in 262 of the session files that I started.
 
-Several of these records are larger than mine. The table marks five points for each record.
+The record also holds 2,515 Codex CLI rollout files (2.2 GB uncompressed) from 19 October 2025 to 23 December 2026, with 40,663 distinct tool calls. It holds 859 agent memory files.
 
-- "Tool calls" means raw CLI tool calls with the human's turns and interrupts.
-- "Vendors" means one person who uses the tools of several vendors on the same work.
-- "Harness" means the git history of the harness beside the traces.
-- "Start" means a start in blue-collar work in December 2022, with long periods, sometimes over a year, of no mentors or coworkers, and one owner of prompts and artifacts.
-- "Hardware" means physical ground truth over months, from vendor compiler reports to an eight-hour board log.
+The artifacts of the four stages run from December 2022 to December 2026. They are the school notebooks and a capstone project, the notes and notebooks of the AWS pipeline, the star tracker notebooks and code, and the FPGA work in `agent-run-hardware-lab` (950 commits from 26 March to 22 December 2026).
 
-| Record | Tool calls | Vendors | Harness | Start | Hardware |
-|---|:---:|:---:|:---:|:---:|:---:|
-| [SWE-chat](https://huggingface.co/datasets/SALT-NLP/SWE-chat)<br>17,968 real sessions from 707 public repositories | ✅ | ❌ | partly | ❌ | ❌ |
-| [AgentPack](https://arxiv.org/abs/2509.21891)<br>1.8 million code edits that agents co-authored | ❌ | ❌ | ❌ | ❌ | ❌ |
-| [Open-SWE-Traces](https://arxiv.org/abs/2606.16038)<br>207,489 trajectories that models generated | ❌ | ❌ | ❌ | ❌ | ❌ |
-| [Paul Roebuck's study](https://doi.org/10.5281/zenodo.22663627)<br>one person, 2,286 threads in ChatGPT, Claude.ai and Claude Code, December 2022 to July 2026 | ❌ | ✅ | ❌ | partly | ❌ |
-| [Study of 19 December 2026](https://arxiv.org/abs/2612.31933)<br>one person, 18.44 GiB of traces from four coding agents, 15 months | ✅ | ✅ | ❌ | ❌ | ❌ |
-| One AI lab's own logs<br>my reasoning, because no lab publishes them | ✅ | ❌ | ❌ | ❌ | ❌ |
-| This archive | ✅ | ✅ | ✅ | ✅ | ✅ |
-
-A ✅ means that the record's own page states the point. Two cells say "partly". SWE-chat records the instruction files that each session loaded, and Roebuck's record also starts in December 2022. SWE-chat and AgentPack hold tools of several vendors, from many developers. A lab's logs hold the sessions of its own tools.
-
-A search on 23 December 2026 found no public record that has all five points. That was one search and it can have missed work.
+The raw prompts and traces are my private work history. This page lists what the record holds.
