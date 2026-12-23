@@ -125,6 +125,24 @@ def test_codex_signature_uses_canonical_tool_name(tmp_path):
     assert detectors.DETECTORS['pgrep-wait-loop-self-match'].fn(session)
 
 
+def test_codex_signature_reads_a_compressed_rollout_and_skips_non_object_lines(tmp_path):
+    import zstandard
+    from lib.trace_analytics import detectors
+    path = tmp_path / 'rollout-2026-02-10T10-00-00-01a0aaaa-0000-7000-8000-000000000001.jsonl.zst'
+    rows = [
+        {'type': 'session_meta', 'timestamp': '2026-02-10T10:00:00Z', 'payload':
+         {'id': '01a0aaaa-0000-7000-8000-000000000001', 'cwd': '/projects/demo'}},
+        {'type': 'response_item', 'timestamp': '2026-02-10T10:00:01Z', 'payload':
+         {'type': 'function_call', 'name': 'exec_command', 'call_id': 'x',
+          'arguments': json.dumps({'cmd': 'pgrep -f worker; echo worker'})}},
+    ]
+    text = '7\n' + ''.join(json.dumps(row) + '\n' for row in rows)
+    path.write_bytes(zstandard.ZstdCompressor().compress(text.encode()))
+    session = detectors.parse_codex_trace(path)
+    assert session.session_id == '01a0aaaa-0000-7000-8000-000000000001'
+    assert detectors.DETECTORS['pgrep-wait-loop-self-match'].fn(session)
+
+
 def test_one_failed_month_does_not_stop_next_month(tmp_path):
     wiki, state, env = world(tmp_path)
     bindir = Path(env['PATH'].split(':')[0])

@@ -11,6 +11,7 @@ from typing import Callable
 
 from .reader_claude import classify_user_text, _prompt_text
 from .redact import redact_prompt
+from .trace_sources import open_jsonl
 
 
 @dataclass
@@ -115,15 +116,21 @@ def parse_trace(path: Path) -> SessionTrace:
 
 
 def parse_codex_trace(path: Path) -> SessionTrace:
-    """Adapt Codex tool calls to the signature detector input shape."""
+    """Adapt Codex tool calls to the signature detector input shape.
+
+    Reads plain and zstd-compressed rollouts (2026-12-23: a compressed file was read as text before,
+    so its tool calls were never seen, and a stray numeric line could stop the run).
+    """
     session = SessionTrace(session_id=path.stem, path=str(path))
     by_id: dict[str, Call] = {}
     turn = 0
-    with path.open(encoding="utf-8", errors="replace") as stream:
+    with open_jsonl(path) as stream:
         for line in stream:
             try:
                 row = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(row, dict):
                 continue
             payload = row.get("payload") or {}
             if row.get("type") == "session_meta":
