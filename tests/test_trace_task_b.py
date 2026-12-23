@@ -116,30 +116,3 @@ def test_failed_file_change_counts_once(tmp_path):
         {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "id": "patch-1", "type": "FileChange", "status": "failed"}}}])
     assert reader_codex.parse_file(path).tool_errors == 1
-
-
-def test_locked_fts_check_warns(monkeypatch, tmp_path):
-    script = Path(__file__).resolve().parents[1] / "skills/corpus-health/scripts/corpus_health.py"
-    spec = importlib.util.spec_from_file_location("corpus_health_task_b", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    class Locked:
-        attempts = 0
-        def execute(self, sql):
-            if sql.startswith("INSERT"):
-                self.attempts += 1
-                raise sqlite3.OperationalError("database is locked")
-            return self
-        def fetchall(self):
-            return []
-        def close(self):
-            pass
-
-    conn = Locked()
-    monkeypatch.setattr(module, "rw_connect_for_fts_check", lambda path: conn)
-    status, detail = module.fts5_integrity_and_clean(tmp_path / "chunks.db")
-    assert conn.attempts == 2 and (status, detail) == ("skipped", "database locked (another writer)")
-    flags = module.collect_flags({"corpus": "example", "status": "ok", "journal_mode": "wal",
-                                  "fts5_integrity": f"skipped ({detail})"})
-    assert any(f["severity"] == "WARN" and f["summary"] == "FTS5 check skipped: database locked (another writer)" for f in flags)

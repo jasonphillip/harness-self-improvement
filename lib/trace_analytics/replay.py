@@ -23,7 +23,7 @@ EFFECT = REPORT.with_name("effect.md")
 LEDGER = REPORT.with_name("ledger.json")
 AB_REPORT = REPORT.with_name("ab.md")
 USER_CLAUDE = Path.home() / ".claude/CLAUDE.md"
-DEFAULT_CONFIG = Path("/home/user/.claude-replay")
+DEFAULT_CONFIG = Path.home() / ".claude-replay"
 ROOT = Path("/tmp/trace-replay")
 QUESTION = "Does the first sentence of the final message state the outcome (what changed / pass or fail) rather than describe the steps?"
 

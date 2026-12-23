@@ -309,8 +309,8 @@ def main(argv=None) -> int:
     precision_p.add_argument("--labeled", required=True)
     migrate_p = sub.add_parser("detector-migrate")
     md_p = sub.add_parser("claude-md-history")
-    md_p.add_argument("--file", default="host1/CLAUDE.md")
-    md_p.add_argument("--repo", default="/home/user/projects/agent-config")
+    md_p.add_argument("--file", default=os.environ.get("TRACE_CLAUDE_MD_FILE", "CLAUDE.md"))
+    md_p.add_argument("--repo", default=os.environ.get("TRACE_CLAUDE_MD_REPO", "."))
     md_p.add_argument("--out", help="Override report output path")
     for parser in (effect, sample_p, precision_p, migrate_p):
         parser.add_argument("--rules-dir", default=str(DEFAULT_RULES))

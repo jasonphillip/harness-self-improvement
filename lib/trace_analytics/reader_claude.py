@@ -33,6 +33,7 @@ from typing import Iterator, Optional
 
 from .model import SessionRecord, ToolCall
 from .redact import redact_prompt
+from .privacy import private_markers
 
 DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
 DEFAULT_ROOTS = (DEFAULT_ROOT,
@@ -49,7 +50,6 @@ _DENIAL_RX = re.compile(r"doesn['’]?t want to proceed|\b(?:permission denied|p
 _GENERIC_DENIAL_RX = re.compile(r"\bdenied\b", re.I)
 _DONE_RX = re.compile(r"verified_done_gate.{0,100}\b(?:passed|pass|success)\b", re.I | re.S)
 _INTERRUPT = "[Request interrupted by user"
-_HEALTH = "-home-user-projects-private-project"
 _ERROR_TOKEN_RX = re.compile(
     r"Traceback|\bError\b|error:|denied|not found|No such|failed|FAILED|Permission|exit code 12[6-8]|command not found|Blocked",
     re.I,
@@ -147,7 +147,8 @@ def is_correction_prefilter(text: str) -> bool:
 
 
 def _eligible(path: Path, subagent: bool = False) -> bool:
-    return not subagent and _HEALTH not in path.parts
+    markers = private_markers()
+    return not subagent and not any(marker in part.lower() for part in path.parts for marker in markers)
 
 
 def collect_correction_hits(path: Path) -> list[dict]:

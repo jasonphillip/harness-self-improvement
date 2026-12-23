@@ -405,9 +405,10 @@ def test_none_bullet_is_not_a_decision_and_rule_wording_is_stable(tmp_path):
     assert not (wiki / "DECISIONS.md").exists() or "none" not in (wiki / "DECISIONS.md").read_text(encoding="utf-8").lower().split("## pending")[-1]
 
 
-REAL_LEDGER = Path("/home/user/trace-wiki/lessons/rules/ledger.json")
+REAL_LEDGER = Path(os.environ.get("TRACE_REAL_LEDGER", "/nonexistent/ledger.json"))
 
 
+@pytest.mark.skipif(not REAL_LEDGER.exists(), reason="set TRACE_REAL_LEDGER to check a live ledger")
 def test_migrate_real_ledger_copy_idempotently(tmp_path):
     wiki = tmp_path / "wiki"
     rules = wiki / "lessons/rules"

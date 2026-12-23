@@ -248,8 +248,12 @@ def queue_sweep(bullets: list[str], source: str, dry_run: bool, store=None) -> i
 
     An item that is still open there is not asked again; the store matches by id.
     """
-    from lib.weekly_sweep.decisions import Store  # same repo; imported late so a file queue needs no yaml
-    store = store or Store()
+    if store is None:
+        try:
+            from lib.weekly_sweep.decisions import Store  # optional module; a file queue needs none
+        except ImportError as exc:
+            raise SystemExit("--decisions sweep needs a decision-store module; pass a file path instead") from exc
+        store = Store()
     rows = []
     for bullet in bullets:
         text = bullet.strip()
