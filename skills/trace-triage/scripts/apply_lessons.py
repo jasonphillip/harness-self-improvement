@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -321,7 +322,7 @@ def rebuild_rules(ledger: dict, rules_dir: Path, dry_run: bool) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("triage_file", nargs="?", help="triage-<date>.md; default: most recent")
-    ap.add_argument("--wiki", default=str(Path.home() / "trace-wiki"))
+    ap.add_argument("--wiki", default=os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki")))
     ap.add_argument("--rules-dir", help="default: <wiki>/lessons/rules")
     ap.add_argument("--decisions", help="a file path, or the word 'sweep' for the weekly sweep's decision store; "
                                         "default: <wiki>/DECISIONS.md")

@@ -121,7 +121,7 @@ def select_cases(slug: str, count: int, max_tokens: int, live: Path = LIVE, arch
 
 
 def cited_sessions(slug: str, wiki=None) -> dict[str, str | None]:
-    wiki = Path(wiki or os.environ.get("TRACE_WEEKLY_WIKI", str(Path.home() / "trace-wiki")))
+    wiki = Path(wiki or os.environ.get("TRACE_WEEKLY_WIKI", os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki"))))
     root = wiki / "claude-auto/trace-triage"
     ledger_path = wiki / "lessons/rules/ledger.json"
     try:

@@ -1,0 +1,34 @@
+slug,title,rule_text,state_2026-12-23,first_seen,times_cited
+adapt-after-unattended-permission-denial,Adapt After an Unattended Permission Denial,"After one unattended permission denial, use a documented allowed tool or path before retrying.",pending,2026-12-14,1
+align-deliverable-before-building,Align the Deliverable Before Building,State the audience and intended use of a substantial deliverable before choosing its workflow.,pending,2026-10-08,5
+avoid-self-matching-process-controls,Avoid Self-Matching Process Controls,"Resolve an exact process ID before stopping a job, or use a pattern that cannot match the calling shell.",pending,2026-10-08,2
+backup-destination-verification,Backup destination verification,"Before backing up to a network destination, verify its actual filesystem and test recovery using the backup account.",candidate,2026-10-01,1
+batch-related-work-first,Batch Related Work First,"Group related reads, queries, and checks before the first tool call. Run one acceptance check for the whole batch.",evicted,2026-10-01,5
+benchmark-sanity-invariants,Benchmark sanity invariants,"Before you report a benchmark, confirm the instrument engaged, an easy control passes, thresholds are calibrated, and a baseline works.",promoted,2026-10-01,1
+bound-agent-fan-out,Bound Agent Fan-out,"Dispatch one bounded agent for a sizable investigation, adding agents only for independent questions with distinct outputs.",pending,2026-10-08,9
+bound-monitor-loops-before-calling,Bound Monitor Loops Before Calling,Wrap every polling loop passed to Monitor in a command level timeout before the first call.,pending,2026-11-23,2
+canonical-path-staged-remote-edits,Canonical Paths and Staged Remote Edits,Resolve symlinks and read the canonical file before you edit it.,evicted,2026-10-01,1
+coordinate-one-writer-per-branch,Coordinate One Writer per Branch,"Check active ownership before editing a shared branch or output, and record one writer before work continues.",candidate,2026-10-19,1
+fix-precondition-once-2026-08-22,Change Approach After a Deterministic Denial,"When one tool error hits several targets in a batch, fix the shared precondition first, then continue with the other targets.",evicted,2026-10-01,7
+freeze-requested-delta,Keep the Requested Edit Scope,State the exact requested change before you edit. Apply only that change. Report missing content and do not invent it.,evicted,2026-10-01,2
+honor-the-users-current-scope,Honor the User’s Current Scope,"When the user narrows the task, apply that scope to every later search, draft, and recommendation.",candidate,2026-12-14,1
+information-limit-vs-algorithm-limit,Information limit versus algorithm limit,"When independent methods fail similarly, test signal recoverability and baseline prior leakage before tuning another model.",candidate,2026-10-01,1
+inspect-secret-state-without-values,Inspect Secret State Without Values,Check credential presence and behavior without printing secret values or entire credential files.,pending,2026-10-08,1
+inspect-structured-output-before-parsing,Inspect Structured Output Before Parsing,Inspect a small output sample or its keys before writing a parser that assumes a response shape.,pending,2026-11-30,1
+long-running-jobs-survive-disconnect,Long-running jobs survive a disconnect,Make a long-running job write results incrementally and resume from a cursor. Test an interruption on a small sample before the full run.,evicted,2026-10-01,1
+monitor-tool-for-background-polling,Monitor Tool for Background Polling,Register one bounded monitor for background work and avoid repeated shell polling loops.,evicted,2026-10-03,11
+pgrep-wait-loop-self-match,Avoid Self-Matching Watchers,Track background jobs by PID or task ID and never use broad pgrep or pkill patterns containing the current command text.,promoted,2026-10-03,3
+pyyaml-11-bool-coercion-2026-08-21,PyYAML 1.1 bool coercion,Preserve YAML configuration keys during merges and validate with a YAML 1.2-compatible loader before deployment.,candidate,2026-10-01,1
+read-exact-edit-target,Read the Exact Edit Target,Read each exact target with the editing tool before its first Edit or Write call.,pending,2026-10-08,3
+refresh-artifact-state-before-republish,Refresh Artifact State Before Republish,"After an Artifact version conflict, inspect the live version and reconcile the local page before retrying publication.",candidate,2026-10-26,1
+report-outcomes-before-machinery,Report outcomes before machinery,"Lead with what changed, what was verified, and what the user must do. Add implementation detail only when it is useful.",evicted,2026-10-01,1
+report-scoped-tests-after-collection-failure,Report Scoped Tests After Collection Failure,"When broad pytest collection fails on unrelated duplicate modules or import paths, run the relevant scoped suite and report both results.",reference,2026-10-26,1
+reuse-learned-tool-contracts,Reuse Learned Tool Contracts,"Reuse tool constraints already hit in this session: read before edit, keep version tokens, use approved output paths, stop processes by exact PID or service.",evicted,2026-10-01,9
+ssh-in-while-read-eats-stdin,ssh inside while-read eats stdin,Redirect SSH stdin away from input-fed loops and verify deployed file contents against the release manifest.,candidate,2026-10-01,1
+stage-complex-remote-payloads,Stage Complex Remote Payloads,"Write a complex remote script or payload to a local file, check it, copy it intact, then verify the result on the remote host.",promoted,2026-10-01,2
+start-with-supplied-locations,Start With Supplied Locations,Inspect paths supplied in the request before searching broadly for the same artifact.,pending,2026-10-08,2
+use-one-completion-signal-for-long-commands,Use One Completion Signal for Long Commands,"Wait on one bounded completion signal for a long job, then read its final output once.",pending,2026-10-12,6
+use-supported-browser-screenshot-paths,Use Supported Browser Screenshot Paths,Save Playwright screenshots under its allowed .playwright-mcp directory.,pending,2026-10-08,1
+verify-before-definitive-claim,Verify Before Making a Definitive Claim,"Check authoritative state before stating a diagnosis or recommending an overwrite, and label any remaining inference.",pending,2026-10-08,12
+verify-requested-operation,Verify the Requested Operation,Test a representative user operation before claiming that a configured integration works.,pending,2026-10-08,3
+watch-one-current-run,Watch One Current Run,Keep one watch per current run ID and verify its terminal result before reporting completion.,candidate,2026-11-23,1

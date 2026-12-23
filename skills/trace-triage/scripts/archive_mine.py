@@ -159,7 +159,7 @@ def main(argv=None):
         months = list(month_range(args.first, args.last))
     except ValueError as exc:
         parser.error(str(exc))
-    wiki = Path(os.environ.get('TRACE_TRIAGE_WIKI', str(Path.home() / 'trace-wiki')))
+    wiki = Path(os.environ.get('TRACE_TRIAGE_WIKI', os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki"))))
     state_path = Path(os.environ.get('TRACE_ARCHIVE_STATE', str(Path.home() / '.local/state/trace-archive-mine.json')))
     state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
     done = set(state.get('finished', []))

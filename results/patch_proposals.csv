@@ -1,0 +1,11 @@
+date,patch_target,outcome
+2026-08-28,agent instruction text,"proposed only, not applied"
+2026-08-29,retry_policy,"proposed only, not applied"
+2026-08-30,retry_policy,"proposed only, not applied"
+2026-08-31,retry_policy,"proposed only, not applied"
+2026-09-01,retry_policy,"proposed only, not applied"
+2026-09-02,retry_policy,"proposed only, not applied"
+2026-09-03,retry_policy,"proposed only, not applied"
+2026-09-04,retry_policy,"proposed only, not applied"
+2026-09-05,opencode_config,"proposed only, not applied"
+2026-09-06,tool_budget,"proposed only, not applied"

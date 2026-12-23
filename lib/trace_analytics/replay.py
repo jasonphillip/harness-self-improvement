@@ -17,8 +17,9 @@ from . import detectors, spend_guard, run_budget
 
 SCENARIOS = Path(__file__).resolve().parents[2] / "skills/trace-triage/replay/scenarios"
 RULES = Path.home() / ".claude/rules/lessons/universal.md"
-STATE = Path.home() / ".local/state/trace-replay.jsonl"
-REPORT = Path.home() / "trace-wiki/lessons/rules/replay.md"
+STATE = Path(os.environ.get("TRACE_REPLAY_STATE", str(Path.home() / ".local/state/trace-replay.jsonl"))).expanduser()
+WIKI = Path(os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki"))).expanduser()
+REPORT = WIKI / "lessons/rules/replay.md"
 EFFECT = REPORT.with_name("effect.md")
 LEDGER = REPORT.with_name("ledger.json")
 AB_REPORT = REPORT.with_name("ab.md")
@@ -428,7 +429,7 @@ def run_ab(args, parser):
                 raise ValueError("scenario slug has no ledger row")
             rule_lines = {slug: _ab_rule(slug, ledger) for slug in {s["slug"] for s in chosen}}
             _managed_rule(cfg)
-            _atomic_text(cfg / "CLAUDE.md", USER_CLAUDE.read_text(encoding="utf-8"))
+            _atomic_text(cfg / "CLAUDE.md", USER_CLAUDE.read_text(encoding="utf-8") if USER_CLAUDE.exists() else "")
             settings = cfg / "settings.json"
             if not settings.exists():
                 _atomic_text(settings, '{"permissions": {"defaultMode": "default"}}\n')

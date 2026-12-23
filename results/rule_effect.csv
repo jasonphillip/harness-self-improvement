@@ -1,0 +1,4 @@
+report_date,rule,before_hits,before_sessions,before_per_100,before_model_mix,after_hits,after_sessions,after_per_100,after_model_mix,detector_precision,detector_status,verdict
+2026-12-21,benchmark-sanity-invariants,0,0,n/a,none,0,0,n/a,none,null,advisory; unmeasured,insufficient data
+2026-12-21,pgrep-wait-loop-self-match,4,82,4.878,"claude-fable-5-1 84%, claude-opus-5-5 9%, claude-fable-5 6%",1,509,0.196,"claude-opus-5-5 49%, claude-fable-5-1 45%, claude-sonnet-5-5 5%",0.9474,calibrated,insufficient data
+2026-12-21,stage-complex-remote-payloads,15,75,20.0,"claude-fable-5-1 78%, claude-opus-5-5 10%, claude-fable-5 10%",11,515,2.136,"claude-opus-5-5 48%, claude-fable-5-1 46%, claude-sonnet-5-5 5%",0.5,advisory,helping

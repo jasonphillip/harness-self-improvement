@@ -20,7 +20,7 @@ from lib.trace_analytics.redact import redact_prompt  # noqa: E402
 from lib.trace_analytics.privacy import is_private_session  # noqa: E402
 import archive_mine
 
-DEFAULT_RULES = Path.home() / "trace-wiki/lessons/rules"
+DEFAULT_RULES = Path(os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki"))).expanduser() / "lessons/rules"
 DEFAULT_HITS = Path.home() / ".local/state/trace-judged-hits.jsonl"
 
 
@@ -157,7 +157,7 @@ def run_history(args) -> int:
     months = list(archive_mine.month_range(first, last))
     grouped = archive_mine.scan(first, last)
     rules = Path(args.rules_dir) if args.rules_dir and args.rules_dir != str(DEFAULT_RULES) else Path(
-        os.environ.get('TRACE_TRIAGE_WIKI', str(Path.home() / 'trace-wiki'))) / 'lessons/rules'
+        os.environ.get('TRACE_TRIAGE_WIKI', os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki")))) / 'lessons/rules'
     ledger_path = rules / 'ledger.json'
     ledger = json.loads(ledger_path.read_text(encoding='utf-8')) if ledger_path.exists() else {}
     signatures = {slug: detector for slug, detector in detectors.DETECTORS.items()
@@ -202,7 +202,7 @@ def run_claude_md_history(args) -> int:
     rows = claude_md_history.extract_lines(repo, args.file)
     if not rows:
         raise SystemExit("no added lines in git history")
-    wiki = Path(os.environ.get("TRACE_TRIAGE_WIKI", str(Path.home() / "trace-wiki")))
+    wiki = Path(os.environ.get("TRACE_TRIAGE_WIKI", os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki"))))
     ledger = json.loads((wiki / "lessons/rules/ledger.json").read_text(encoding="utf-8"))
     overrides = json.loads((REPO / "skills/trace-triage/claude_md_map.json").read_text(encoding="utf-8"))
     first = min(row.day for row in rows) - timedelta(days=28)

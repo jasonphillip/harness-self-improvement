@@ -8,7 +8,7 @@ REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 "${TRACE_WEEKLY_TRIAGE:-$REPO/bin/trace-triage}"
 PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
 WORKFLOW="$REPO/skills/trace-triage/scripts/scenario_workflow.py"
-WIKI="${TRACE_WEEKLY_WIKI:-$HOME/trace-wiki}"
+WIKI="${TRACE_WEEKLY_WIKI:-${TRACE_WIKI:-$HOME/trace-wiki}}"
 SCENARIOS="${TRACE_WEEKLY_SCENARIOS:-$REPO/skills/trace-triage/replay/scenarios}"
 export TRACE_WEEKLY_BUDGET=1
 "$PY" "$WORKFLOW" draft --wiki "$WIKI" --scenarios-dir "$SCENARIOS"

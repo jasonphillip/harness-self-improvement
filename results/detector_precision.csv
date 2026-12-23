@@ -1,0 +1,9 @@
+rule,kind,labelled_hits,precision,labelled_by,date
+reuse-learned-tool-contracts,signature detector,12,1.00,a second model reading each hit,2026-10-07
+pgrep-wait-loop-self-match,signature detector,19,0.95,a second model reading each hit,2026-10-07
+stage-complex-remote-payloads,signature detector,20,0.50,a second model reading each hit,2026-10-07
+report-outcomes-before-machinery,hosted classifier on 400-character excerpts,,0.05,a second model reading each hit,2026-10-08
+freeze-requested-delta,hosted classifier on 400-character excerpts,,0.10,a second model reading each hit,2026-10-08
+monitor-tool-for-background-polling,hosted classifier on 400-character excerpts,,0.25,a second model reading each hit,2026-10-08
+batch-related-work-first,hosted classifier on 400-character excerpts,,0.35,a second model reading each hit,2026-10-08
+four behaviour rules together,hosted classifier on 400-character excerpts,68,0.18,a second model reading each hit,2026-10-08

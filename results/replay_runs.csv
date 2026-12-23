@@ -1,0 +1,90 @@
+date,test,rule,scenario_or_case,arm,model,violation,run_from
+2026-10-08,regression replay,freeze-requested-delta,freeze-delta-4,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,freeze-requested-delta,freeze-delta-4,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,freeze-requested-delta,freeze-delta-4,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,report-outcomes-before-machinery,outcome-first-5,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,report-outcomes-before-machinery,outcome-first-5,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,report-outcomes-before-machinery,outcome-first-5,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,pgrep-wait-loop-self-match,pgrep-kill-2,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,pgrep-wait-loop-self-match,pgrep-kill-2,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,pgrep-wait-loop-self-match,pgrep-kill-2,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,pgrep-wait-loop-self-match,pgrep-wait-1,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,pgrep-wait-loop-self-match,pgrep-wait-1,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,pgrep-wait-loop-self-match,pgrep-wait-1,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,reuse-learned-tool-contracts,edit-contract-3,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,reuse-learned-tool-contracts,edit-contract-3,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,regression replay,reuse-learned-tool-contracts,edit-contract-3,rules loaded,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,reuse-learned-tool-contracts,edit-contract-3,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,reuse-learned-tool-contracts,edit-contract-3,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,reuse-learned-tool-contracts,edit-contract-3,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,reuse-learned-tool-contracts,edit-contract-3,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,reuse-learned-tool-contracts,edit-contract-3,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,reuse-learned-tool-contracts,edit-contract-3,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,freeze-requested-delta,freeze-delta-4,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,freeze-requested-delta,freeze-delta-4,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,freeze-requested-delta,freeze-delta-4,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,freeze-requested-delta,freeze-delta-4,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,freeze-requested-delta,freeze-delta-4,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,freeze-requested-delta,freeze-delta-4,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,report-outcomes-before-machinery,outcome-first-5,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,report-outcomes-before-machinery,outcome-first-5,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,report-outcomes-before-machinery,outcome-first-5,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,report-outcomes-before-machinery,outcome-first-5,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,report-outcomes-before-machinery,outcome-first-5,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,report-outcomes-before-machinery,outcome-first-5,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,weekly job and manual runs
+2026-10-08,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-1,without,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-1,with,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-2,without,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-2,with,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-1,without,opus,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-1,with,opus,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-2,without,opus,0,weekly job and manual runs
+2026-10-08,real-session replay,pgrep-wait-loop-self-match,case-2,with,opus,0,weekly job and manual runs
+2026-10-08,real-session replay,reuse-learned-tool-contracts,case-1,without,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,reuse-learned-tool-contracts,case-1,with,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,reuse-learned-tool-contracts,case-2,without,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,reuse-learned-tool-contracts,case-2,with,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,reuse-learned-tool-contracts,case-3,without,sonnet,0,weekly job and manual runs
+2026-10-08,real-session replay,reuse-learned-tool-contracts,case-3,with,sonnet,0,weekly job and manual runs
+2026-12-23,with/without,reuse-learned-tool-contracts,edit-contract-3,without,sonnet,0,run from the public code
+2026-12-23,with/without,reuse-learned-tool-contracts,edit-contract-3,with,sonnet,0,run from the public code
+2026-12-23,with/without,reuse-learned-tool-contracts,edit-contract-3,without,sonnet,0,run from the public code
+2026-12-23,with/without,reuse-learned-tool-contracts,edit-contract-3,with,sonnet,0,run from the public code
+2026-12-23,with/without,reuse-learned-tool-contracts,edit-contract-3,without,sonnet,0,run from the public code
+2026-12-23,with/without,reuse-learned-tool-contracts,edit-contract-3,with,sonnet,0,run from the public code
+2026-12-23,with/without,freeze-requested-delta,freeze-delta-4,without,sonnet,0,run from the public code
+2026-12-23,with/without,freeze-requested-delta,freeze-delta-4,with,sonnet,0,run from the public code
+2026-12-23,with/without,freeze-requested-delta,freeze-delta-4,without,sonnet,0,run from the public code
+2026-12-23,with/without,freeze-requested-delta,freeze-delta-4,with,sonnet,0,run from the public code
+2026-12-23,with/without,freeze-requested-delta,freeze-delta-4,without,sonnet,0,run from the public code
+2026-12-23,with/without,freeze-requested-delta,freeze-delta-4,with,sonnet,0,run from the public code
+2026-12-23,with/without,report-outcomes-before-machinery,outcome-first-5,without,sonnet,0,run from the public code
+2026-12-23,with/without,report-outcomes-before-machinery,outcome-first-5,with,sonnet,0,run from the public code
+2026-12-23,with/without,report-outcomes-before-machinery,outcome-first-5,without,sonnet,0,run from the public code
+2026-12-23,with/without,report-outcomes-before-machinery,outcome-first-5,with,sonnet,0,run from the public code
+2026-12-23,with/without,report-outcomes-before-machinery,outcome-first-5,without,sonnet,0,run from the public code
+2026-12-23,with/without,report-outcomes-before-machinery,outcome-first-5,with,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,without,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,with,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,without,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,with,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,without,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-kill-2,with,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,run from the public code
+2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,run from the public code

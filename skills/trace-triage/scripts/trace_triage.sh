@@ -47,7 +47,7 @@ set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(cd "$(dirname "$SELF")/../../.." && pwd)"     # scripts/ -> trace-triage/ -> skills/ -> REPO
-WIKI="${TRACE_TRIAGE_WIKI:-$HOME/trace-wiki}"
+WIKI="${TRACE_TRIAGE_WIKI:-${TRACE_WIKI:-$HOME/trace-wiki}}"
 CAND_DIR="${TRACE_TRIAGE_CAND_DIR:-$WIKI/claude-auto/trace-analytics/candidates}"
 DIG_DIR="${TRACE_TRIAGE_DIG_DIR:-$WIKI/claude-auto/trace-triage/digests}"
 OUT_DIR="${TRACE_TRIAGE_OUT_DIR:-$WIKI/claude-auto/trace-triage}"
@@ -541,7 +541,7 @@ write_changelog
 DECISIONS_ARGS=()
 if [[ -n "${TRACE_TRIAGE_DECISIONS:-}" ]]; then
   DECISIONS_ARGS=(--decisions "$TRACE_TRIAGE_DECISIONS")
-elif [[ "$WIKI" == "$HOME/trace-wiki" ]]; then
+elif [[ "$WIKI" == "${TRACE_WIKI:-$HOME/trace-wiki}" && "${TRACE_DECISION_STORE:-0}" == "1" ]]; then
   DECISIONS_ARGS=(--decisions sweep)
 fi
 if [[ "$NO_APPLY" -eq 0 ]]; then

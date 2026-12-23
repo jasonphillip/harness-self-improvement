@@ -29,9 +29,10 @@ sys.path.insert(0, str(REPO))
 from lib.trace_analytics import core, report, corrected, outcomes  # noqa: E402
 from lib.trace_analytics.model import HARNESSES, SessionRecord  # noqa: E402
 
-DEFAULT_OUT = os.path.expanduser("~/trace-wiki/claude-auto/trace-analytics")
+WIKI = os.path.expanduser(os.environ.get("TRACE_WIKI", "~/trace-wiki"))
+DEFAULT_OUT = os.path.join(WIKI, "claude-auto/trace-analytics")
 DEFAULT_STATE_DIR = os.path.expanduser("~/.local/state/trace-analytics")
-CHANGELOG = os.path.expanduser("~/trace-wiki/CHANGELOG.md")
+CHANGELOG = os.path.join(WIKI, "CHANGELOG.md")
 DEFAULT_ROOTS = {
     "claude": "~/.claude/projects",
     "codex": "~/.codex/sessions",
@@ -243,7 +244,7 @@ def run_format(fmt: str, args) -> dict | None:
           f"errors={t['tool_errors']} flagged={len(flagged)} candidates={len(written)} elapsed={elapsed:.1f}s "
           f"json={json_path}")
     if not args.no_changelog:
-        rel = str(report_path).replace(os.path.expanduser("~/trace-wiki/"), "")
+        rel = str(report_path).replace(WIKI.rstrip("/") + "/", "")
         line = (f"- {datetime.now().strftime('%Y-%m-%d %H:%M')} | research | {rel} | trace-analytics {fmt}: "
                 f"{len(records)} sessions since {args.since or 'all'}, {t['steps']} steps, {t['tool_calls']} calls, "
                 f"{t['tool_errors']} errors, {len(flagged)} flagged ({len(written)} candidates)")

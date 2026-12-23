@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Propose skill edits from measured wiki lesson rules using local engines."""
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -8,7 +9,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LESSONS = Path.home() / 'trace-wiki/lessons'
+LESSONS = Path(os.environ.get('TRACE_WIKI', str(Path.home() / 'trace-wiki'))).expanduser() / 'lessons'
 RULES = LESSONS / 'rules'
 LEDGER = RULES / 'ledger.json'
 IMPACT = ROOT / 'SKILL-IMPACT.md'

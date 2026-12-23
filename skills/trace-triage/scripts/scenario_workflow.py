@@ -220,7 +220,7 @@ def approve_proposed(scenarios: Path, wiki: Path, cfg: Path, *, judge=None) -> N
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=["draft", "approve", "ab", "prefix"])
-    parser.add_argument("--wiki", type=Path, default=Path.home() / "trace-wiki")
+    parser.add_argument("--wiki", type=Path, default=Path(os.environ.get("TRACE_WIKI", str(Path.home() / "trace-wiki"))).expanduser())
     parser.add_argument("--scenarios-dir", type=Path, default=SCENARIOS)
     parser.add_argument("--replay-cli", default=str(ROOT / "bin/trace-triage"))
     parser.add_argument("--apply-cli", default=str(ROOT / "skills/trace-triage/scripts/apply_lessons.py"))
