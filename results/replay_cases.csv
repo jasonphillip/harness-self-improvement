@@ -1,0 +1,6 @@
+rule,case,month_of_the_original_session,model_of_the_original_session
+pgrep-wait-loop-self-match,case-1,2026-05,claude-opus-4-7
+pgrep-wait-loop-self-match,case-2,2026-03,claude-opus-4-6
+reuse-learned-tool-contracts,case-1,2026-07,claude-fable-5
+reuse-learned-tool-contracts,case-2,2026-05,claude-opus-4-7
+reuse-learned-tool-contracts,case-3,2026-05,claude-opus-4-7

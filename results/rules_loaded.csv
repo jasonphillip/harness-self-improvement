@@ -1,0 +1,12 @@
+rule,title,kind,loaded,removed,detector_precision
+batch-related-work-first,Batch Related Work First,behaviour,2026-10-01,2026-12-03,
+benchmark-sanity-invariants,Benchmark sanity invariants,behaviour,2026-10-01,,
+canonical-path-staged-remote-edits,Canonical Paths and Staged Remote Edits,behaviour,2026-10-01,2026-11-14,
+fix-precondition-once-2026-08-22,Change Approach After a Deterministic Denial,behaviour,2026-10-01,2026-12-03,
+freeze-requested-delta,Keep the Requested Edit Scope,behaviour,2026-10-01,2026-11-14,
+long-running-jobs-survive-disconnect,Long-running jobs survive a disconnect,behaviour,2026-10-01,2026-11-14,
+report-outcomes-before-machinery,Report outcomes before machinery,behaviour,2026-10-01,2026-11-14,
+reuse-learned-tool-contracts,Reuse Learned Tool Contracts,tool pattern,2026-10-01,2026-11-14,1.00
+stage-complex-remote-payloads,Stage Complex Remote Payloads,tool pattern,2026-10-01,,0.50
+monitor-tool-for-background-polling,Monitor Tool for Background Polling,behaviour,2026-10-03,2026-11-14,
+pgrep-wait-loop-self-match,Avoid Self-Matching Watchers,tool pattern,2026-10-03,,0.95

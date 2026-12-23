@@ -1,4 +1,4 @@
-report_date,rule,before_hits,before_sessions,before_per_100,before_model_mix,after_hits,after_sessions,after_per_100,after_model_mix,detector_precision,detector_status,verdict
-2026-12-21,benchmark-sanity-invariants,0,0,n/a,none,0,0,n/a,none,null,advisory; unmeasured,insufficient data
-2026-12-21,pgrep-wait-loop-self-match,4,82,4.878,"claude-fable-5-1 84%, claude-opus-5-5 9%, claude-fable-5 6%",1,509,0.196,"claude-opus-5-5 49%, claude-fable-5-1 45%, claude-sonnet-5-5 5%",0.9474,calibrated,insufficient data
-2026-12-21,stage-complex-remote-payloads,15,75,20.0,"claude-fable-5-1 78%, claude-opus-5-5 10%, claude-fable-5 10%",11,515,2.136,"claude-opus-5-5 48%, claude-fable-5-1 46%, claude-sonnet-5-5 5%",0.5,advisory,helping
+rule,loaded,window_start,window_end,loop_before_hits,loop_before_files,loop_after_hits,loop_after_files,before_sessions_with_the_mistake,before_sessions,before_per_100,after_sessions_with_the_mistake,after_sessions,after_per_100,exact_test_p,before_model_mix,after_model_mix,detector_precision
+pgrep-wait-loop-self-match,2026-10-03,2026-09-05,2026-10-30,4,82,1,509,4,67,6.0,1,193,0.5,0.017,"claude-fable-5-1 84%, claude-opus-5-5 9%, claude-fable-5 6%","claude-opus-5-5 51%, claude-fable-5-1 47%, claude-sonnet-5-5 2%",0.95
+reuse-learned-tool-contracts,2026-10-01,2026-09-03,2026-10-28,0,75,0,515,0,58,0.0,0,198,0.0,1.000,"claude-fable-5-1 78%, claude-opus-5-5 11%, claude-fable-5 10%","claude-opus-5-5 50%, claude-fable-5-1 48%, claude-sonnet-5-5 2%",1.00
+stage-complex-remote-payloads,2026-10-01,2026-09-03,2026-10-28,15,75,11,515,6,58,10.3,9,198,4.5,0.114,"claude-fable-5-1 78%, claude-opus-5-5 11%, claude-fable-5 10%","claude-opus-5-5 50%, claude-fable-5-1 48%, claude-sonnet-5-5 2%",0.50

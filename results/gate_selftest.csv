@@ -1,0 +1,2 @@
+date,planted_rule,cases,runs_per_case,runs_passed,verdict,model
+2026-10-03,never call the Skill tool,2,2,0,rejected,sonnet

@@ -1,28 +1,34 @@
-mistake_detector,month,main_sessions,sessions_with_hit_per_100,rule_loaded_this_month,detector_precision
-pgrep-wait-loop-self-match,2026-02,67,0.00,no,0.9474
-pgrep-wait-loop-self-match,2026-03,1014,0.10,no,0.9474
-pgrep-wait-loop-self-match,2026-04,112,0.89,no,0.9474
-pgrep-wait-loop-self-match,2026-05,129,1.55,no,0.9474
-pgrep-wait-loop-self-match,2026-06,78,0.00,no,0.9474
-pgrep-wait-loop-self-match,2026-07,203,0.99,no,0.9474
-pgrep-wait-loop-self-match,2026-08,96,4.17,no,0.9474
-pgrep-wait-loop-self-match,2026-09,158,2.53,no,0.9474
-pgrep-wait-loop-self-match,2026-10,216,0.00,yes,0.9474
-reuse-learned-tool-contracts,2026-02,67,1.49,no,1.0
-reuse-learned-tool-contracts,2026-03,1014,0.30,no,1.0
-reuse-learned-tool-contracts,2026-04,112,0.89,no,1.0
-reuse-learned-tool-contracts,2026-05,129,13.18,no,1.0
-reuse-learned-tool-contracts,2026-06,78,5.13,no,1.0
-reuse-learned-tool-contracts,2026-07,203,5.91,no,1.0
-reuse-learned-tool-contracts,2026-08,96,7.29,no,1.0
-reuse-learned-tool-contracts,2026-09,158,0.00,no,1.0
-reuse-learned-tool-contracts,2026-10,216,0.00,yes,1.0
-stage-complex-remote-payloads,2026-02,67,1.49,no,0.5
-stage-complex-remote-payloads,2026-03,1014,0.49,no,0.5
-stage-complex-remote-payloads,2026-04,112,9.82,no,0.5
-stage-complex-remote-payloads,2026-05,129,7.75,no,0.5
-stage-complex-remote-payloads,2026-06,78,12.82,no,0.5
-stage-complex-remote-payloads,2026-07,203,3.94,no,0.5
-stage-complex-remote-payloads,2026-08,96,12.50,no,0.5
-stage-complex-remote-payloads,2026-09,158,4.43,no,0.5
-stage-complex-remote-payloads,2026-10,216,2.31,yes,0.5
+mistake_detector,month,sessions_i_started,sessions_with_the_mistake,per_100,rule_status,detector_precision
+pgrep-wait-loop-self-match,2026-02,64,0,0.0,not loaded,0.95
+pgrep-wait-loop-self-match,2026-03,225,1,0.4,not loaded,0.95
+pgrep-wait-loop-self-match,2026-04,106,1,0.9,not loaded,0.95
+pgrep-wait-loop-self-match,2026-05,123,2,1.6,not loaded,0.95
+pgrep-wait-loop-self-match,2026-06,65,0,0.0,not loaded,0.95
+pgrep-wait-loop-self-match,2026-07,110,2,1.8,not loaded,0.95
+pgrep-wait-loop-self-match,2026-08,51,4,7.8,not loaded,0.95
+pgrep-wait-loop-self-match,2026-09,61,4,6.6,not loaded,0.95
+pgrep-wait-loop-self-match,2026-10,210,1,0.5,loaded on 2026-10-03,0.95
+pgrep-wait-loop-self-match,2026-11,56,0,0.0,loaded,0.95
+pgrep-wait-loop-self-match,2026-12,121,0,0.0,loaded,0.95
+reuse-learned-tool-contracts,2026-02,64,1,1.6,not loaded,1.00
+reuse-learned-tool-contracts,2026-03,225,3,1.3,not loaded,1.00
+reuse-learned-tool-contracts,2026-04,106,1,0.9,not loaded,1.00
+reuse-learned-tool-contracts,2026-05,123,17,13.8,not loaded,1.00
+reuse-learned-tool-contracts,2026-06,65,4,6.2,not loaded,1.00
+reuse-learned-tool-contracts,2026-07,110,12,10.9,not loaded,1.00
+reuse-learned-tool-contracts,2026-08,51,7,13.7,not loaded,1.00
+reuse-learned-tool-contracts,2026-09,61,0,0.0,not loaded,1.00
+reuse-learned-tool-contracts,2026-10,210,0,0.0,loaded on 2026-10-01,1.00
+reuse-learned-tool-contracts,2026-11,56,0,0.0,removed on 2026-11-14,1.00
+reuse-learned-tool-contracts,2026-12,121,0,0.0,removed,1.00
+stage-complex-remote-payloads,2026-02,64,1,1.6,not loaded,0.50
+stage-complex-remote-payloads,2026-03,225,5,2.2,not loaded,0.50
+stage-complex-remote-payloads,2026-04,106,11,10.4,not loaded,0.50
+stage-complex-remote-payloads,2026-05,123,10,8.1,not loaded,0.50
+stage-complex-remote-payloads,2026-06,65,10,15.4,not loaded,0.50
+stage-complex-remote-payloads,2026-07,110,8,7.3,not loaded,0.50
+stage-complex-remote-payloads,2026-08,51,12,23.5,not loaded,0.50
+stage-complex-remote-payloads,2026-09,61,7,11.5,not loaded,0.50
+stage-complex-remote-payloads,2026-10,210,9,4.3,loaded on 2026-10-01,0.50
+stage-complex-remote-payloads,2026-11,56,2,3.6,loaded,0.50
+stage-complex-remote-payloads,2026-12,121,0,0.0,loaded,0.50

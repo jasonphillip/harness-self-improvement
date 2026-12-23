@@ -1,0 +1,4 @@
+machine,sessions_i_started,percent
+NVIDIA DGX Spark,1117,93.7
+laptop,45,3.8
+Windows PC,30,2.5
