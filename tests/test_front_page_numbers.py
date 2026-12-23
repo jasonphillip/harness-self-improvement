@@ -80,6 +80,11 @@ def test_front_page_quotes_the_census_and_the_recount() -> None:
     assert 0.015 < float(pgrep["exact_test_p"]) < 0.0185 and "about one time in sixty" in readme
     for r in (stage, pgrep):
         assert f"({r['before_per_100']} and {r['after_per_100']} per 100)" in readme
+    assert (f"I had started {stage['loop_before_files_i_started']} of its {stage['loop_before_files']} files in the window "
+            f"before and {stage['loop_after_files_i_started']} of its {stage['loop_after_files']} files in the window after") in method
+    assert f"the {stage['loop_before_hits']} hits before the rule were in {stage['before_sessions_with_the_mistake']} sessions" in method
+    bench = Counter(r["valid_trials"] for r in rows("bench_scores.csv"))
+    assert bench == {"12": 11, "8": 1} and "eleven with 12 trials and one with 8" in method
     spark = next(r for r in rows("session_machines.csv") if "DGX Spark" in r["machine"])
     assert f"{round(float(spark['percent']))}% were recorded on DGX Spark machines" in readme
 

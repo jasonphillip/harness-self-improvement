@@ -31,7 +31,7 @@ An eval suite of 11 cases runs 3 times per case before a changed rule file is ac
 
 A detector is a fixed pattern over the recorded tool calls of a session. Three of the eleven loaded rules have one. For each of them the tables count the sessions with a hit in the 28 days before the rule was loaded and in the 28 days after, over the Claude Code sessions on the main machine that I started. A second model read up to 20 hits per detector and marked each one right or wrong, which gives the precision of the detector. A detector under 0.7 is advisory and can't retire a rule. The exact test is Fisher's, two-sided.
 
-The loop has its own before/after report, and that report was wrong in two ways. It counted hits, and the 15 hits before the rule were in 6 sessions. It counted every main session, and the share of script runs went from 13 of 75 files in the window before to 312 of 515 in the window after. For one rule it printed 20.0 per 100 before and 2.1 after, and the verdict "helping". The recount gives 6 of 58 sessions before and 9 of 198 after. The report in the code still counts that way. `results/rule_effect.csv` holds both counts.
+The loop has its own before/after report, and that report was wrong in two ways. It counted hits, and the 15 hits before the rule were in 6 sessions. It counted every main session. I had started 61 of its 75 files in the window before and 202 of its 515 files in the window after. For one rule it printed 20.0 per 100 before and 2.1 after, and the verdict "helping". The recount gives 6 of 58 sessions before and 9 of 198 after. The report in the code still counts that way. `results/rule_effect.csv` holds both counts.
 
 ## With and without one rule
 
@@ -49,7 +49,7 @@ A rule about wording or planning has no tool pattern. I tried two judges for suc
 
 ## The two other loops
 
-The nightly benchmark is Terminal-Bench 2.0 through Harbor, with a rotating 12-task panel, DeepSeek-V4-Flash as the model and OpenCode as the agent. Twelve nights have valid verifiers. On the three nights before them the verifier crashed in 29 of 30 trials, and those nights are not in the result file. The proposer is Qwen3-30B-A3B. It reads digests of the failed and the solved runs and writes one proposal, and it wrote ten of them. No proposal was applied, so no score change belongs to a proposal.
+The nightly benchmark is Terminal-Bench 2.0 through Harbor, with a rotating 12-task panel, DeepSeek-V4-Flash as the model and OpenCode as the agent. Twelve nights have valid verifiers, eleven with 12 trials and one with 8. On the three nights before them the verifier crashed in 29 of 30 trials, and those nights are not in the result file. The proposer is Qwen3-30B-A3B. It reads digests of the failed and the solved runs and writes one proposal, and it wrote ten of them. No proposal was applied, so no score change belongs to a proposal.
 
 On the local-model harness a check runs each time the model stops. It passes when the last message holds a verification line. A weekly review counts the checks that passed, runs 7 eval cases and lets a local model propose lessons. A lesson needs my approval. Seventeen lessons are proposed and none was approved after August. Fifteen of the seventeen repeat one theme.
 

@@ -205,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # 4. before and after: the loop's own count, then the recount
     loop_sessions = list(rule_effect_cli.load_sessions())
+    loop_mine = {id(s) for s in loop_sessions
+                 if origin.started_by("claude", origin.claude_start(Path(s.path))) == origin.USER}
     live_mine = [r for r in mine if r["harness"] == "claude" and r["live"] and r["last_day"]]
     body = []
     for slug in sorted(SIGNATURES):
@@ -215,18 +217,23 @@ def main(argv: list[str] | None = None) -> int:
         hits = [hit for session in loop_sessions for hit in SIGNATURES[slug].fn(session)]
         loop = rule_effect.compute({"promoted_date": rule["loaded"]}, loop_sessions, hits, until)
         start, end = loaded - timedelta(days=28), min(until + timedelta(days=1), loaded + timedelta(days=28))
+        loop_days = [(date.fromisoformat(s.timestamp[:10]), id(s) in loop_mine) for s in loop_sessions]
+        loop_before_mine = sum(mine_ and start <= day < loaded for day, mine_ in loop_days)
+        loop_after_mine = sum(mine_ and loaded <= day < end for day, mine_ in loop_days)
         before = [r for r in live_mine if start <= date.fromisoformat(r["last_day"]) < loaded]
         after = [r for r in live_mine if loaded <= date.fromisoformat(r["last_day"]) < end]
         b_hit = sum(r["hits"][slug] > 0 for r in before)
         a_hit = sum(r["hits"][slug] > 0 for r in after)
         body.append([slug, rule["loaded"], start.isoformat(), (end - timedelta(days=1)).isoformat(),
-                     loop["before_hits"], loop["before_sessions"], loop["after_hits"], loop["after_sessions"],
+                     loop["before_hits"], loop["before_sessions"], loop_before_mine,
+                     loop["after_hits"], loop["after_sessions"], loop_after_mine,
                      b_hit, len(before), f"{100 * b_hit / len(before):.1f}" if before else "",
                      a_hit, len(after), f"{100 * a_hit / len(after):.1f}" if after else "",
                      f"{exact_p(b_hit, len(before) - b_hit, a_hit, len(after) - a_hit):.3f}" if before and after else "",
                      model_mix(before), model_mix(after), rule.get("detector_precision", "")])
     write("rule_effect.csv", ["rule", "loaded", "window_start", "window_end",
-                              "loop_before_hits", "loop_before_files", "loop_after_hits", "loop_after_files",
+                              "loop_before_hits", "loop_before_files", "loop_before_files_i_started",
+                              "loop_after_hits", "loop_after_files", "loop_after_files_i_started",
                               "before_sessions_with_the_mistake", "before_sessions", "before_per_100",
                               "after_sessions_with_the_mistake", "after_sessions", "after_per_100", "exact_test_p",
                               "before_model_mix", "after_model_mix", "detector_precision"], body)

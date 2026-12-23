@@ -110,14 +110,16 @@ def main() -> None:
     parts += ["## Sessions with the mistake before and after a rule was loaded", "",
               "Each window is 28 days. The recount counts Claude Code sessions on the main machine that I started and that hold",
               "a prompt. The exact test is Fisher's, two-sided. The loop's own report is in the last two columns. It counted hits,",
-              "not sessions, and it counted every session file, also the runs that scripts started.", "",
+              "not sessions, and it counted every session file, also the runs that scripts started. The brackets say how many of",
+              "its files I started.", "",
               table(["rule", "before", "after", "exact test p", "detector precision", "the loop's report, before", "the loop's report, after"],
                     [[r["rule"],
                       f"{r['before_sessions_with_the_mistake']} of {r['before_sessions']} ({r['before_per_100']} per 100)",
                       f"{r['after_sessions_with_the_mistake']} of {r['after_sessions']} ({r['after_per_100']} per 100)",
                       r["exact_test_p"], r["detector_precision"],
-                      hits(r["loop_before_hits"], r["loop_before_files"]),
-                      hits(r["loop_after_hits"], r["loop_after_files"])] for r in eff]), "",
+                      hits(r["loop_before_hits"], r["loop_before_files"]) + f" ({r['loop_before_files_i_started']} mine)",
+                      hits(r["loop_after_hits"], r["loop_after_files"]) + f" ({r['loop_after_files_i_started']} mine)"]
+                     for r in eff]), "",
               "The models changed between the two windows. Share of model replies in the sessions of the recount:", "",
               table(["rule", "models before", "models after"],
                     [[r["rule"], r["before_model_mix"], r["after_model_mix"]] for r in eff]), ""]
@@ -198,7 +200,8 @@ def main() -> None:
                     [[r["week"], f"{r['done_checks_passed']} of {r['done_checks_total']}",
                       f"{r['eval_cases_passed']} of {r['eval_cases_total']}" if r["eval_cases_total"] else "",
                       r["lessons_applied"], r["lessons_proposed"]] for r in board]), "",
-              "On 2026-12-23 the lesson files were " + ", ".join(f"{n} {s} ({t})" for (s, t), n in sorted(themes.items())) + ".", ""]
+              "On 2026-12-23 the lesson files were " + ", ".join(f"{n} {s} ({t})" for (s, t), n in sorted(themes.items())) + ".",
+              "The weekly row of 2026-12-21 was written before that day's lesson file, so its count of proposed lessons is one less.", ""]
     maint = rows("maintenance_runs.csv")
     total_fixes = sum(int(r["fixes_applied"]) for r in maint)
     parts += ["## Weekly maintenance job", "",

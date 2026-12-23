@@ -13,7 +13,7 @@ What was built and what was tried, in order. The commit history holds the same d
 | 2026-09-09 | Last benchmark night: 12 nights with valid verifiers, 10 proposals, none applied. After the two proposals of 5 and 6 September the proposer wrote none. Its log holds three lines that say the target was banned or missing. |
 | 2026-10-01 | Lessons load into the harness automatically. A ledger freezes the wording of each rule and holds at most 12 loaded rules, and nine rules load that day. |
 | 2026-10-03 | Two more rules load. The gate for rule changes runs for the first time, and a planted bad rule is rejected. The gate is committed the next day. |
-| 2026-10-07 | Signals for interrupted, denied and corrected sessions. Detectors for seven rules and the before/after report. Three labelling rounds give detector precision 1.00, 0.95 and 0.50. Four detectors score 0.0 to 0.15 and are dropped. |
+| 2026-10-07 | Signals for interrupted, denied and corrected sessions. Pattern detectors for seven rules and the before/after report. After three labelling rounds three detectors stay, with a precision of 1.00, 0.95 and 0.50. The four others score 0.0 to 0.15 and are dropped, and their rules get a judge the next day. |
 | 2026-10-08 | A hosted classifier as judge for behaviour rules reaches 0.18 on 68 labelled hits and is switched off. |
 | 2026-10-08 | Regression replay: 5 tasks, 3 runs each, 0 violations. Two early runs were billed to an API key (about $0.23). A run now aborts unless it uses the subscription login. |
 | 2026-10-08 | With/without test: 30 of 30 runs valid, 0 violations in both arms. From this day a lesson loads only after this test shows that it helps. |
@@ -25,6 +25,6 @@ What was built and what was tried, in order. The commit history holds the same d
 | 2026-11-14 | Six rules removed. A weekly maintenance job had asked, and I had said yes on 9 November. Nothing showed that they helped, and one repeated a line of my instruction file. |
 | 2026-12-03 | Two more rules removed, after my yes of 30 November. Three rules stay loaded. |
 | 2026-12-14 | A maintenance job fixes the path of the weekly job so that it finds the `claude` program. |
-| 2026-12-22 | The step that writes test tasks is fixed. Its prompt had not named the answer format. 9 of 11 waiting lessons get a test task. |
+| 2026-12-22 | The step that writes test tasks is fixed. Its prompt had not named the answer format. Of the 13 waiting lessons, 11 had no test task, and 9 of those now get one. |
 | 2026-12-23 | The login of the replay profile had expired. After a new login both replay tests ran again, with 30 and 10 valid runs and 0 violations. The repository goes public. |
 | 2026-12-23 | Correction, the same day. The first front page repeated two numbers of the loop: 2,073 sessions "of mine", and a mistake rate that fell from 20.0 to 2.1 per 100. A recount showed that the loop counts script runs and empty files as sessions and counts hits as sessions. I started 1,254 of the 5,637 files, and that rate is 6 of 58 sessions before and 9 of 198 after. The tables, the chart and the front page now use the recount. The Codex detector also could not read compressed session files, and that is fixed. |

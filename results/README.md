@@ -71,13 +71,14 @@ The five sessions, with the model that made the mistake in the first place (`rep
 
 Each window is 28 days. The recount counts Claude Code sessions on the main machine that I started and that hold
 a prompt. The exact test is Fisher's, two-sided. The loop's own report is in the last two columns. It counted hits,
-not sessions, and it counted every session file, also the runs that scripts started.
+not sessions, and it counted every session file, also the runs that scripts started. The brackets say how many of
+its files I started.
 
 | rule | before | after | exact test p | detector precision | the loop's report, before | the loop's report, after |
 |---|---|---|---|---|---|---|
-| pgrep-wait-loop-self-match | 4 of 67 (6.0 per 100) | 1 of 193 (0.5 per 100) | 0.017 | 0.95 | 4 hits in 82 files | 1 hit in 509 files |
-| reuse-learned-tool-contracts | 0 of 58 (0.0 per 100) | 0 of 198 (0.0 per 100) | 1.000 | 1.00 | 0 hits in 75 files | 0 hits in 515 files |
-| stage-complex-remote-payloads | 6 of 58 (10.3 per 100) | 9 of 198 (4.5 per 100) | 0.114 | 0.50 | 15 hits in 75 files | 11 hits in 515 files |
+| pgrep-wait-loop-self-match | 4 of 67 (6.0 per 100) | 1 of 193 (0.5 per 100) | 0.017 | 0.95 | 4 hits in 82 files (70 mine) | 1 hit in 509 files (197 mine) |
+| reuse-learned-tool-contracts | 0 of 58 (0.0 per 100) | 0 of 198 (0.0 per 100) | 1.000 | 1.00 | 0 hits in 75 files (61 mine) | 0 hits in 515 files (202 mine) |
+| stage-complex-remote-payloads | 6 of 58 (10.3 per 100) | 9 of 198 (4.5 per 100) | 0.114 | 0.50 | 15 hits in 75 files (61 mine) | 11 hits in 515 files (202 mine) |
 
 The models changed between the two windows. Share of model replies in the sessions of the recount:
 
@@ -206,6 +207,7 @@ Before the launcher change of 2026-08-19, 3 of 46 checks had passed (`local_harn
 | 2026-12-21 | 9 of 12 | 5 of 7 | 2 | 16 |
 
 On 2026-12-23 the lesson files were 2 applied (other), 15 proposed (one repeated theme), 2 proposed (other), 3 verified (other).
+The weekly row of 2026-12-21 was written before that day's lesson file, so its count of proposed lessons is one less.
 
 ## Weekly maintenance job
 
