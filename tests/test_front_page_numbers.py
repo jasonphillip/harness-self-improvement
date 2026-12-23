@@ -60,7 +60,16 @@ def test_front_page_quotes_the_census_and_the_recount() -> None:
     with_prompt = sum(int(r["started_by_me_with_a_prompt"]) for r in census)
     for page in (readme, method):
         assert f"{files:,}" in page and f"{mine:,}" in page
-    assert f"{with_prompt:,} sessions" in method
+    assert f"{with_prompt:,} sessions" in method and f"{with_prompt:,} of those hold a prompt" in readme
+    models = rows("monthly_models.csv")
+    top = [max((r for r in models if r["month"] == m), key=lambda r: float(r["percent"]))["model"]
+           for m in sorted({r["month"] for r in models})]
+    assert sum(a != b for a, b in zip(top, top[1:])) == 5 and "changed five times in these months" in readme
+    october = sorted((float(r["percent"]), r["model"]) for r in models if r["month"] == "2026-10")[-2:]
+    assert all(45 < share < 55 for share, _ in october) and {m for _, m in october} == {"claude-fable-5-1", "claude-opus-5-5"}
+    september = max((r for r in models if r["month"] == "2026-09"), key=lambda r: float(r["percent"]))
+    august = {r["model"]: float(r["percent"]) for r in models if r["month"] == "2026-08"}
+    assert september["model"] == "claude-fable-5-1" and august.get("claude-fable-5-1", 0) < 5
     for key in ("started_by_a_script", "started_by_another_session", "empty_files"):
         assert f"{sum(int(r[key]) for r in census):,}" in method
     effect = {r["rule"]: r for r in rows("rule_effect.csv")}
@@ -101,6 +110,8 @@ def test_front_page_quotes_the_rules_and_the_replays() -> None:
     assert states["pending"] == 13 and "Thirteen more lessons wait" in readme
     real = arm("real-session replay", model="sonnet")
     assert real == {"with": (0, 10), "without": (0, 10)}
+    assert arm("real-session replay", model="opus") == {"with": (0, 2), "without": (0, 2)} and "gave 0 of 2 and 0 of 2" in readme
+    assert "30 runs on synthetic tasks, 10 runs of Claude Sonnet on real sessions and 2 runs of Claude Opus" in readme
     assert "0 of 10 runs without the rule and in 0 of 10 with it" in readme
     synthetic = arm("with/without")
     assert synthetic == {"with": (0, 30), "without": (0, 30)} and "gave 0 of 30 and 0 of 30" in readme

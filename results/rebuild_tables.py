@@ -3,7 +3,7 @@
 
 Usage: python3 results/rebuild_tables.py
 Every number in the tables comes from a CSV row. Nothing else is read.
-`recount_sessions.py` writes four of the CSV files from the session files themselves.
+`recount_sessions.py` writes five of the CSV files from the session files themselves.
 """
 from __future__ import annotations
 
@@ -86,8 +86,9 @@ def main() -> None:
              "Every table below is rebuilt from the CSV files in this folder by `python3 results/rebuild_tables.py`.",
              "The condition of each number is in its row. Session ids, prompts and file paths are not published;",
              "a real session appears as `case-1`, `case-2`.", "",
-             "Four files (`session_census.csv`, `session_machines.csv`, `monthly_rates.csv`, `rule_effect.csv`) come from",
-             "`recount_sessions.py`, which reads the session files. The other files come from the records of the runs.", ""]
+             "Five files (`session_census.csv`, `session_machines.csv`, `monthly_models.csv`, `monthly_rates.csv`,",
+             "`rule_effect.csv`) come from `recount_sessions.py`, which reads the session files. The other files come from",
+             "the records of the runs.", ""]
     loaded = rows("rules_loaded.csv")
     removed = sum(bool(r["removed"]) for r in loaded)
     parts += ["## The rules the loop loaded", "",
@@ -142,6 +143,13 @@ def main() -> None:
               f"the rule was loaded and `†` the month in which it was removed. The first month starts on {census[0]['first_day']} and the",
               f"last month ends on {census[-1]['last_day']}.", "",
               table(["detector"] + months, body), ""]
+    models = rows("monthly_models.csv")
+    parts += ["## Models by month", "",
+              "Share of the model replies in the Claude Code sessions that I started. A model under 5% is left out.",
+              "The rows are in `monthly_models.csv`.", "",
+              table(["month", "models"],
+                    [[m, ", ".join(f"{r['model']} {round(float(r['percent']))}%" for r in models
+                                   if r["month"] == m and float(r["percent"]) >= 5)] for m in months]), ""]
     total = {k: sum(int(r[k]) for r in census) for k in census[0] if k not in ("month", "first_day", "last_day")}
     parts += ["## What the loop counted as a session", "",
               "The loop counts every session file that is not a subagent's. This table says who started those files.",

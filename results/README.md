@@ -4,8 +4,9 @@ Every table below is rebuilt from the CSV files in this folder by `python3 resul
 The condition of each number is in its row. Session ids, prompts and file paths are not published;
 a real session appears as `case-1`, `case-2`.
 
-Four files (`session_census.csv`, `session_machines.csv`, `monthly_rates.csv`, `rule_effect.csv`) come from
-`recount_sessions.py`, which reads the session files. The other files come from the records of the runs.
+Five files (`session_census.csv`, `session_machines.csv`, `monthly_models.csv`, `monthly_rates.csv`,
+`rule_effect.csv`) come from `recount_sessions.py`, which reads the session files. The other files come from
+the records of the runs.
 
 ## The rules the loop loaded
 
@@ -100,6 +101,25 @@ last month ends on 2026-12-22.
 | pgrep-wait-loop-self-match | 0 (0.0) | 1 (0.4) | 1 (0.9) | 2 (1.6) | 0 (0.0) | 2 (1.8) | 4 (7.8) | 4 (6.6) | 1 (0.5)* | 0 (0.0) | 0 (0.0) |
 | reuse-learned-tool-contracts | 1 (1.6) | 3 (1.3) | 1 (0.9) | 17 (13.8) | 4 (6.2) | 12 (10.9) | 7 (13.7) | 0 (0.0) | 0 (0.0)* | 0 (0.0)† | 0 (0.0) |
 | stage-complex-remote-payloads | 1 (1.6) | 5 (2.2) | 11 (10.4) | 10 (8.1) | 10 (15.4) | 8 (7.3) | 12 (23.5) | 7 (11.5) | 9 (4.3)* | 2 (3.6) | 0 (0.0) |
+
+## Models by month
+
+Share of the model replies in the Claude Code sessions that I started. A model under 5% is left out.
+The rows are in `monthly_models.csv`.
+
+| month | models |
+|---|---|
+| 2026-02 | claude-opus-4-6 98% |
+| 2026-03 | claude-opus-4-6 99% |
+| 2026-04 | claude-opus-4-7 52%, claude-opus-4-6 48% |
+| 2026-05 | claude-opus-4-7 95%, claude-opus-4-8 5% |
+| 2026-06 | claude-opus-4-8 91% |
+| 2026-07 | claude-fable-5 72%, claude-opus-4-8 27% |
+| 2026-08 | claude-fable-5 87%, claude-opus-5 10% |
+| 2026-09 | claude-fable-5-1 88%, claude-opus-5-5 11% |
+| 2026-10 | claude-fable-5-1 50%, claude-opus-5-5 48% |
+| 2026-11 | claude-fable-5-2 93% |
+| 2026-12 | claude-fable-5-2 91%, claude-opus-5-5 7% |
 
 ## What the loop counted as a session
 

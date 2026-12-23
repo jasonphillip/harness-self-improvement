@@ -11,6 +11,7 @@ TRACE_ARCHIVE_CLAUDE_ROOTS and TRACE_ARCHIVE_CODEX_ROOT for other places) and wr
 
   session_census.csv    per month: files the loop counted, and who started them
   session_machines.csv  sessions the user started, by kind of machine
+  monthly_models.csv    which models wrote the replies in those sessions, by month
   monthly_rates.csv     per detector and month: sessions the user started, and those with the mistake
   rule_effect.csv       28 days before and after each rule was loaded: the loop's count and the recount
 
@@ -141,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--machines", default="",
                         help='kinds of machine for session_machines.csv: "KIND=root,root;KIND=root"')
     parser.add_argument("--out", type=Path, default=HERE,
-                        help="folder for the four CSV files (default: this folder, which holds my own numbers)")
+                        help="folder for the CSV files (default: this folder, which holds my own numbers)")
     args = parser.parse_args(argv)
     global OUT
     OUT = args.out
@@ -176,6 +177,17 @@ def main(argv: list[str] | None = None) -> int:
     by_kind = Counter(kinds.get(r["root"], r["root"]) for r in mine)
     write("session_machines.csv", ["machine", "sessions_i_started", "percent"],
           [[kind, n, f"{100 * n / len(mine):.1f}"] for kind, n in by_kind.most_common()])
+
+    # 2b. which models wrote the replies in those sessions, by month (Claude Code sessions carry the model name)
+    body = []
+    for month in months:
+        counts: Counter = Counter()
+        for r in mine:
+            if r["month"] == month:
+                counts.update({name: n for name, n in r["models"].items() if name != "<synthetic>"})
+        total = sum(counts.values())
+        body += [[month, name, n, f"{100 * n / total:.1f}"] for name, n in counts.most_common()]
+    write("monthly_models.csv", ["month", "model", "replies", "percent"], body)
 
     # 3. monthly rate of each tracked mistake, over sessions the user started
     per_month = Counter(r["month"] for r in mine)
