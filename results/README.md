@@ -30,6 +30,8 @@ is checked by the same detector that found the mistake in the record. File: `rep
 | 2026-10-08 | pgrep-wait-loop-self-match | opus | 2 | 0 of 2 | 0 of 2 |
 | 2026-10-08 | pgrep-wait-loop-self-match | sonnet | 2 | 0 of 2 | 0 of 2 |
 | 2026-10-08 | reuse-learned-tool-contracts | sonnet | 3 | 0 of 3 | 0 of 3 |
+| 2026-12-23 | pgrep-wait-loop-self-match | sonnet | 2 | 0 of 2 | 0 of 2 |
+| 2026-12-23 | reuse-learned-tool-contracts | sonnet | 3 | 0 of 3 | 0 of 3 |
 
 ## Mistake rate before and after a rule was loaded
 
@@ -86,7 +88,7 @@ Sessions with a hit per 100 main sessions. A `*` marks the month in which the ru
 | 2026-12-07 | 0 | 19 |
 | 2026-12-14 | 0 | 10 |
 | 2026-12-21 | 0 | 4 |
-| 2026-12-23 | 30 | 0 |
+| 2026-12-23 | 40 | 0 |
 
 ## The lessons the loop wrote
 

@@ -21,4 +21,5 @@ date,test,status,runs
 2026-12-07,regression replay,error,15
 2026-12-14,real-session replay,judge-error,10
 2026-12-21,real-session replay,judge-error,4
+2026-12-23,real-session replay,ok,10
 2026-12-23,with/without,ok,30

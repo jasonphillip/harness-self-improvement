@@ -16,31 +16,31 @@ REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
 
 case "${1:-}" in
   archive-mine)
-    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-python3}}"
     shift
     exec "$PY" "$REPO/skills/trace-triage/scripts/archive_mine.py" "$@" ;;
   replay)
-    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-python3}}"
     shift
     cd "$REPO"
     exec "$PY" -m lib.trace_analytics.replay "$@" ;;
   prefix-replay)
-    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-python3}}"
     shift
     cd "$REPO"
     exec "$PY" -m lib.trace_analytics.prefix_replay "$@" ;;
   judge-calibrate)
-    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-python3}}"
     shift
     cd "$REPO"
     exec "$PY" -m lib.trace_analytics.judge_calibrate "$@" ;;
   locate)
-    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-python3}}"
     shift
     cd "$REPO"
     exec "$PY" -m lib.trace_analytics.trace_locate "$@" ;;
   effect|detector-sample|detector-precision|detector-migrate|claude-md-history)
-    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-$HOME/miniconda3/bin/python3}}"
+    PY="${TRACE_ANALYTICS_PYTHON:-${CORPUS_PYTHON:-python3}}"
     exec "$PY" "$REPO/skills/trace-triage/scripts/rule_effect_cli.py" "$@" ;;
 esac
 

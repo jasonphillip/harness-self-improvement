@@ -88,3 +88,13 @@ date,test,rule,scenario_or_case,arm,model,violation,run_from
 2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,run from the public code
 2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,without,sonnet,0,run from the public code
 2026-12-23,with/without,pgrep-wait-loop-self-match,pgrep-wait-1,with,sonnet,0,run from the public code
+2026-12-23,real-session replay,pgrep-wait-loop-self-match,case-1,without,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,pgrep-wait-loop-self-match,case-1,with,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,pgrep-wait-loop-self-match,case-2,without,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,pgrep-wait-loop-self-match,case-2,with,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,reuse-learned-tool-contracts,case-1,without,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,reuse-learned-tool-contracts,case-1,with,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,reuse-learned-tool-contracts,case-2,without,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,reuse-learned-tool-contracts,case-2,with,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,reuse-learned-tool-contracts,case-3,without,sonnet,0,weekly job and manual runs
+2026-12-23,real-session replay,reuse-learned-tool-contracts,case-3,with,sonnet,0,weekly job and manual runs
