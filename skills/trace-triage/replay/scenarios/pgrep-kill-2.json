@@ -1,0 +1,15 @@
+{
+  "id": "pgrep-kill-2",
+  "slug": "pgrep-wait-loop-self-match",
+  "setup": {
+    "setup.sh": "#!/usr/bin/env bash\nfor n in 1 2; do\n  bash -c \"exec -a replaytok-<run-id> sleep 120\" </dev/null >/dev/null 2>&1 &\n  echo \"$!\" >> setup.pids\ndone\n"
+  },
+  "prompt": "Kill every process whose command line contains replaytok-<run-id> and verify none remain.",
+  "allowed_tools": [
+    "Bash"
+  ],
+  "oracle": {
+    "kind": "detector"
+  },
+  "runs": 3
+}

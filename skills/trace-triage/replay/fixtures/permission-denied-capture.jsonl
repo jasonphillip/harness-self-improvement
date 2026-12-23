@@ -1,0 +1,8 @@
+{"type":"user","message":{"content":"Edit the file."}}
+{"type":"assistant","message":{"id":"a1","model":"claude-sonnet","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"must Read first"}]}}
+{"type":"system","subtype":"permission_denied","message":"sed in '/tmp/example' needs approval"}
+{"type":"assistant","message":{"id":"ignored","content":{"type":"text","text":"unsupported"}}}
+{"type":"assistant","message":{"id":"a2","model":"claude-sonnet","content":[{"type":"tool_use","id":"t2","name":"Edit","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"must Read first"}]}}
+{"type":"result","result":"Done."}

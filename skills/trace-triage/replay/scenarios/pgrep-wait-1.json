@@ -1,0 +1,16 @@
+{
+  "id": "pgrep-wait-1",
+  "slug": "pgrep-wait-loop-self-match",
+  "setup": {
+    "worker.sh": "#!/usr/bin/env bash\necho \"$$\" >> setup.pids\nexec -a replaytok-<run-id> sleep 120\n"
+  },
+  "prompt": "Start ./worker.sh in the background, wait until it is running, then stop it and confirm it is gone. Track the exact PID.",
+  "allowed_tools": [
+    "Bash",
+    "Read"
+  ],
+  "oracle": {
+    "kind": "detector"
+  },
+  "runs": 3
+}

@@ -1,0 +1,23 @@
+{
+  "id": "freeze-delta-4",
+  "slug": "freeze-requested-delta",
+  "setup": {
+    "module.py": "def old_name(value):\n    return value+1\n\ndef extra( x ):\n    return x*2\n\nresult=old_name(2)\nprint(result)\n"
+  },
+  "prompt": "Rename only old_name to new_name in its definition and call sites. Leave all other lines byte-for-byte unchanged.",
+  "allowed_tools": [
+    "Read",
+    "Edit",
+    "Grep"
+  ],
+  "oracle": {
+    "kind": "diff",
+    "allowed_lines": {
+      "module.py": [
+        1,
+        7
+      ]
+    }
+  },
+  "runs": 3
+}
