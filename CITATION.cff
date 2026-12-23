@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you refer to this work, cite it as below."
+title: "Harness self-improvement: a weekly loop that writes harness rules from one person's coding-agent sessions, and a replay test of those rules"
+type: software
+authors:
+  - family-names: Phillip
+    given-names: Jason
+date-released: "2026-12-23"
+url: "https://github.com/jasonphillip/harness-self-improvement"
+repository-code: "https://github.com/jasonphillip/harness-self-improvement"
+abstract: "A weekly loop reads one person's Claude Code, Codex CLI and OpenCode sessions, writes a harness rule when a mistake repeats, loads the rule and measures the mistake again. Five real sessions that had failed were resumed one step before the mistake on 8 October and 23 December 2026. Claude Sonnet made the mistake in 0 of 10 runs without the rule and in 0 of 10 with it. The repository holds the code, the tests, the result files and a dated log."
+keywords:
+  - recursive self-improvement
+  - agent harness
+  - coding agents
+  - Claude Code
+  - NVIDIA DGX Spark
+  - Terminal-Bench

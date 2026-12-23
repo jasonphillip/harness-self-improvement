@@ -8,7 +8,7 @@ proposal. A proposal names one target, the patch, the mechanism, a test plan and
 - `harness_patch_proposer.py`: the proposer. It only writes a proposal file. It never edits a config.
 - `proposals/`: the ten proposals, 2026-08-28 to 2026-09-06, as the model wrote them.
 - `LEDGER.md`: the outcome of each proposal.
-- Scores per night: `results/bench_scores.csv`. Targets per night: `results/patch_proposals.csv`.
+- The scores per night are in `results/bench_scores.csv` and the targets per night in `results/patch_proposals.csv`.
 
 The first version named `retry_policy` on seven nights. The second version (2026-09-04) shows the model
 its last five proposals, bans the last three targets, shows the verifier output and requires a quote

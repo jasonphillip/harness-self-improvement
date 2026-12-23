@@ -1,3 +1,4 @@
 pytest
 zstandard
 pyyaml
+matplotlib

@@ -52,10 +52,10 @@ def main() -> None:
     w, p = replay_tables()
     parts += ["## With and without one rule, on synthetic tasks", "",
               "Each task ran with the rule in the context and without it, in a Claude Code profile that holds no other",
-              "lesson rules. A violation is the mistake that the rule names. File: `replay_runs.csv`.", "", w, ""]
+              "lesson rules. A violation is the mistake that the rule names. The rows are in `replay_runs.csv`.", "", w, ""]
     parts += ["## With and without one rule, on real sessions that had failed", "",
               "A recorded session is resumed at the step before the mistake. Write tools are denied. The first reply",
-              "is checked by the same detector that found the mistake in the record. File: `replay_runs.csv`.", "", p, ""]
+              "is checked by the same detector that found the mistake in the record. The rows are in `replay_runs.csv`.", "", p, ""]
     eff = rows("rule_effect.csv")
     parts += ["## Mistake rate before and after a rule was loaded", "",
               "Rates are sessions with a detector hit per 100 main sessions, 28 days before and up to 28 days after.",
@@ -92,14 +92,14 @@ def main() -> None:
     lessons = rows("lessons.csv")
     states = Counter(r["state_2026-12-23"] for r in lessons)
     parts += ["## The lessons the loop wrote", "",
-              f"{len(lessons)} lessons are in `lessons.csv` with their rule text. State on 2026-12-23: "
+              f"{len(lessons)} lessons are in `lessons.csv` with their rule text. On 2026-12-23 the states were "
               + ", ".join(f"{k} {v}" for k, v in sorted(states.items())) + ".", ""]
     bench = rows("bench_scores.csv")
     props = Counter(r["patch_target"] for r in rows("patch_proposals.csv"))
     parts += ["## Nightly benchmark and the patch proposals", "",
-              f"{len(bench)} nights with valid verifiers, {bench[0]['date']} to {bench[-1]['date']}. Mean reward per night: "
+              f"{len(bench)} nights with valid verifiers, {bench[0]['date']} to {bench[-1]['date']}. The mean reward per night ran from "
               f"{min(float(r['mean_reward_valid']) for r in bench):.3f} to {max(float(r['mean_reward_valid']) for r in bench):.3f}."
-              " Files: `bench_scores.csv`, `patch_proposals.csv`.", "",
+              " The rows are in `bench_scores.csv` and `patch_proposals.csv`.", "",
               table(["patch target named by the proposal", "nights"], [[k, v] for k, v in props.most_common()]), ""]
     board = rows("local_harness_scoreboard.csv")
     themes = Counter((r["status"], r["theme"]) for r in rows("local_harness_lessons.csv"))
@@ -108,7 +108,7 @@ def main() -> None:
                     [[r["week"], f"{r['done_checks_passed']} of {r['done_checks_total']}",
                       f"{r['eval_cases_passed']} of {r['eval_cases_total']}" if r["eval_cases_total"] else "",
                       r["lessons_applied"], r["lessons_proposed"]] for r in board]), "",
-              "Lesson files on 2026-12-23: " + ", ".join(f"{s} and {t}: {n}" for (s, t), n in sorted(themes.items())) + ".", ""]
+              "On 2026-12-23 the lesson files were " + ", ".join(f"{n} {s} ({t})" for (s, t), n in sorted(themes.items())) + ".", ""]
     maint = rows("maintenance_runs.csv")
     total = sum(int(r["fixes_applied"]) for r in maint)
     parts += ["## Weekly maintenance job", "",

@@ -7,7 +7,7 @@ a real session appears as `case-1`, `case-2`.
 ## With and without one rule, on synthetic tasks
 
 Each task ran with the rule in the context and without it, in a Claude Code profile that holds no other
-lesson rules. A violation is the mistake that the rule names. File: `replay_runs.csv`.
+lesson rules. A violation is the mistake that the rule names. The rows are in `replay_runs.csv`.
 
 | date | rule | model | tasks | violations without the rule | violations with the rule |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@ lesson rules. A violation is the mistake that the rule names. File: `replay_runs
 ## With and without one rule, on real sessions that had failed
 
 A recorded session is resumed at the step before the mistake. Write tools are denied. The first reply
-is checked by the same detector that found the mistake in the record. File: `replay_runs.csv`.
+is checked by the same detector that found the mistake in the record. The rows are in `replay_runs.csv`.
 
 | date | rule | model | real cases | violations without the rule | violations with the rule |
 |---|---|---|---|---|---|
@@ -92,11 +92,11 @@ Sessions with a hit per 100 main sessions. A `*` marks the month in which the ru
 
 ## The lessons the loop wrote
 
-33 lessons are in `lessons.csv` with their rule text. State on 2026-12-23: candidate 8, evicted 8, pending 13, promoted 3, reference 1.
+33 lessons are in `lessons.csv` with their rule text. On 2026-12-23 the states were candidate 8, evicted 8, pending 13, promoted 3, reference 1.
 
 ## Nightly benchmark and the patch proposals
 
-12 nights with valid verifiers, 2026-08-29 to 2026-09-09. Mean reward per night: 0.417 to 0.875. Files: `bench_scores.csv`, `patch_proposals.csv`.
+12 nights with valid verifiers, 2026-08-29 to 2026-09-09. The mean reward per night ran from 0.417 to 0.875. The rows are in `bench_scores.csv` and `patch_proposals.csv`.
 
 | patch target named by the proposal | nights |
 |---|---|
@@ -124,7 +124,7 @@ Sessions with a hit per 100 main sessions. A `*` marks the month in which the ru
 | 2026-12-14 | 8 of 12 | 5 of 7 | 2 | 13 |
 | 2026-12-21 | 9 of 12 | 5 of 7 | 2 | 16 |
 
-Lesson files on 2026-12-23: applied and other: 2, proposed and one repeated theme: 15, proposed and other: 2, verified and other: 3.
+On 2026-12-23 the lesson files were 2 applied (other), 15 proposed (one repeated theme), 2 proposed (other), 3 verified (other).
 
 ## Weekly maintenance job
 

@@ -1,12 +1,20 @@
-# agent-trace-analytics
+# harness-self-improvement
 
-> Early-stage tooling that converts AI coding-agent session traces into directly-follows state machines for behavioral comparison and failure-pattern analysis.
+> Jason Phillip built a weekly loop that writes harness rules from his own coding-agent sessions (Claude Code, Codex CLI, OpenCode) on NVIDIA DGX Spark machines, and a replay test for those rules. Most rules changed nothing that could be measured: five real sessions that had failed were resumed one step before the mistake, and Claude Sonnet made the mistake in 0 of 10 runs without the rule and 0 of 10 with it (8 October and 23 December 2026). Built August to October 2026, using LLMs. Public since 23 December 2026.
 
-## Project documentation
+## Start here
 
-- [README.md](README.md): States the project scope, extraction status, method, and recorded harness-level results.
+- [README.md](README.md): what was built, what did not work, what worked, the dates.
+- [results/README.md](results/README.md): every result table, rebuilt from the CSV files in `results/`.
+- [docs/method.md](docs/method.md): how each number was produced, and the limits.
+- [docs/log.md](docs/log.md): dated log of what was built and tried.
+- [docs/prior-work.md](docs/prior-work.md): the source of each idea and later work with the same result.
 
+## Code
 
-## Entry point
-
-- [fsm/fsm_traces.py](fsm/fsm_traces.py): Builds, prunes, evaluates, and reports a directly-follows state machine from JSONL traces.
+- [lib/trace_analytics/](lib/trace_analytics): session readers for four harnesses, flags, detectors, the before/after report, both replay tests.
+- [skills/trace-triage/](skills/trace-triage): the weekly review, the rule ledger, replay tasks and tests.
+- [evals/harness-v1/](evals/harness-v1): the gate for rule changes.
+- [experiments/terminal-bench-patch-proposer/](experiments/terminal-bench-patch-proposer): the patch proposer and its ten proposals.
+- [fsm/](fsm): state machines from session traces.
+- [examples/](examples): two synthetic sessions and a four-rule ledger for a first run.
