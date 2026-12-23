@@ -4,7 +4,13 @@ This page says how each number in [`results/`](../results/README.md) was produce
 
 ## The record
 
-The sessions are my own work. There are 2,073 main sessions from February to October 2026 in Claude Code and Codex CLI, plus sessions of OpenCode and a DeepSeek harness on local models. A main session is one that I started. Sessions that another session started are counted apart and are never judged. Projects on a private list never reach a hosted model.
+The sessions are my own work. The rule loop read my Claude Code and Codex CLI sessions. The readers for OpenCode and DeepSeek Harness (`dsh`) run each week on a second machine, on sessions of local models, and the OpenCode numbers go to the weekly review of the local-model harness.
+
+The loop calls every session file that is not a subagent's a main session. By that rule there are 5,637 main sessions from 23 February to 22 December 2026. I started 1,254 of them. A script started 2,964 as batch jobs, eval runs, judge runs and timers. Another session started 854, and all of those are Codex runs that a Claude Code session started. The other 565 files are empty. No tracked mistake was found in a file that I did not start.
+
+The tables in `results/` count the sessions that I started and that hold at least one prompt: 1,192 sessions. [`results/recount_sessions.py`](../results/recount_sessions.py) makes that count. Claude Code writes how a session was started into the file (`entrypoint`). Older files have no such field, and for those the script reads the first line. On the 550 files that carry both signals the two agree every time. [`lib/trace_analytics/origin.py`](../lib/trace_analytics/origin.py) holds the rule and its test.
+
+Projects on a private list never reach a hosted model.
 
 ## From a session to a rule
 
@@ -12,7 +18,10 @@ The sessions are my own work. There are 2,073 main sessions from February to Oct
 2. Flags mark the sessions to review. A flag is a repeated call, a long turn, many errors, a large context, many steps or a correction from me.
 3. Once a week a model reads a digest of each flagged session and writes lessons. A lesson needs three sessions behind it to count as high confidence.
 4. The wording of a rule is frozen when it is first recorded. No model rewrites the rule file.
-5. At most 12 rules are loaded at once. Other eligible rules wait as pending.
+5. At most 12 rules are loaded at once.
+6. Since 8 October 2026 a lesson loads only after a with/without test shows that it helps. Until then it waits as pending. No lesson has passed, so no rule has loaded since 3 October.
+
+On 8 October the loop also reviewed every stored session since February, month by month: 2,063 main sessions by its own rule, 915 flagged, 374 read as digests.
 
 ## The gate
 
@@ -20,7 +29,9 @@ An eval suite of 11 cases runs 3 times per case before a changed rule file is ac
 
 ## Before and after
 
-A detector is a fixed pattern over the recorded tool calls of a session. For each rule the report counts the sessions with a hit in the 28 days before the rule was loaded and in up to 28 days after, per 100 main sessions. A verdict needs at least 5 hits before. A second model reads up to 20 hits per detector and marks each one right or wrong, which gives the precision of the detector. A detector under 0.7 is advisory and can't retire a rule. The report stores the model mix of both windows, because the models changed inside every window.
+A detector is a fixed pattern over the recorded tool calls of a session. Three of the eleven loaded rules have one. For each of them the tables count the sessions with a hit in the 28 days before the rule was loaded and in the 28 days after, over the Claude Code sessions on the main machine that I started. A second model read up to 20 hits per detector and marked each one right or wrong, which gives the precision of the detector. A detector under 0.7 is advisory and can't retire a rule. The exact test is Fisher's, two-sided.
+
+The loop has its own before/after report, and that report was wrong in two ways. It counted hits, and the 15 hits before the rule were in 6 sessions. It counted every main session, and the share of script runs went from 13 of 75 files in the window before to 312 of 515 in the window after. For one rule it printed 20.0 per 100 before and 2.1 after, and the verdict "helping". The recount gives 6 of 58 sessions before and 9 of 198 after. The report in the code still counts that way. `results/rule_effect.csv` holds both counts.
 
 ## With and without one rule
 
@@ -28,30 +39,35 @@ Each synthetic task starts from a few files and a prompt. It runs in a second Cl
 
 ## Replay of real sessions that had failed
 
-The detector of a rule finds past sessions with the mistake. A case is such a session under 120,000 tokens. The replay copies the session up to the step before the flagged tool call and resumes it in the second profile, once with the rule and once without. Every write tool is denied. The same detector checks the first reply. Read-only commands that ran during a replay are logged.
+The detector of a rule finds past sessions with the mistake. A case is such a session under 120,000 tokens. The replay copies the session up to the tool call that held the mistake, without that call, and lets the model continue in the second profile, once with the rule and once without. Every write tool is denied. The same detector checks the first reply. Read-only commands that ran during a replay are logged.
 
-On 8 October 2026 the five cases ran on Claude Sonnet, and two of them also on Claude Opus. On 23 December 2026 the same five cases ran on Claude Sonnet (`claude-sonnet-5-5`).
+The five cases are sessions of March, May and July 2026. Claude Opus 4.6, Claude Opus 4.7 and Claude Fable 5 made the mistakes then. On 8 October 2026 the five cases ran on Claude Sonnet, and two of them also on Claude Opus. On 23 December 2026 the same five cases ran on Claude Sonnet (`claude-sonnet-5-5`).
 
 ## Judges for behaviour rules
 
-A rule about wording or planning has no tool pattern. I tried two judges for such rules. A hosted text classifier that read 400-character excerpts reached a precision of 0.18 on 68 hits that a second model had labelled. Claude as a judge on one rule had 1 of 5 positives confirmed. Both are under 0.7, so these rules have no measurement, and 13 rules wait as pending.
+A rule about wording or planning has no tool pattern. I tried two judges for such rules. A hosted text classifier that read 400-character excerpts reached a precision of 0.18 on 68 hits that a second model had labelled. Claude as a judge on one rule had 1 of 5 positives confirmed. Both are under 0.7, so these rules have no count in real sessions. Thirteen lessons wait as pending.
 
 ## The two other loops
 
-The nightly benchmark is Terminal-Bench 2.0 through Harbor, with a rotating 12-task panel, DeepSeek-V4-Flash as the model and OpenCode as the agent. Twelve nights have valid verifiers. The proposer is Qwen3-30B-A3B. It reads digests of the failed and the solved runs and writes one proposal. No proposal was applied, so no score change belongs to a proposal.
+The nightly benchmark is Terminal-Bench 2.0 through Harbor, with a rotating 12-task panel, DeepSeek-V4-Flash as the model and OpenCode as the agent. Twelve nights have valid verifiers. On the three nights before them the verifier crashed in 29 of 30 trials, and those nights are not in the result file. The proposer is Qwen3-30B-A3B. It reads digests of the failed and the solved runs and writes one proposal, and it wrote ten of them. No proposal was applied, so no score change belongs to a proposal.
 
-On the local-model harness a weekly review counts the sessions that end with a verification line, runs 7 eval cases and lets a local model propose lessons. A lesson needs my approval. Seventeen lessons are proposed and none was approved after August. Fifteen of the seventeen repeat one theme.
+On the local-model harness a check runs each time the model stops. It passes when the last message holds a verification line. A weekly review counts the checks that passed, runs 7 eval cases and lets a local model propose lessons. A lesson needs my approval. Seventeen lessons are proposed and none was approved after August. Fifteen of the seventeen repeat one theme.
 
 ## Limits
 
 - The record is one person, one set of machines and one way of working.
 - The counts are small: five real cases and five synthetic tasks. With 0 mistakes in 10 runs, a true rate of up to about 26% can't be ruled out at 95% confidence. With 0 in 30 runs the bound is about 10%.
+- No test had a mistake in either arm. Such a test can show that a rule was not needed there. It can't show what the rule does when a model would make the mistake.
+- The replays ran on Claude Sonnet, and on Claude Opus for two cases. Other models made the first mistakes, and Claude Fable 5.1 and Claude Opus 5.5 wrote most of the replies in my own sessions of October. The replay did not test Fable 5.1.
+- The replay runs in the current Claude Code version. A mistake can go away because the tool changed, not the model.
 - Valid replay runs exist for two days only. The weekly job started the replay on 11 other days and every one of those runs ended in an error.
-- The synthetic tasks did not provoke the mistake in either arm, so they can't show that a rule helps.
-- The two windows of the before/after report hold different model mixes and different Claude Code versions.
-- Detectors exist only for rules with a tool pattern. That is 3 of the first 11 rules.
+- The two windows of the before/after count hold different model mixes and different Claude Code versions. I also changed my instruction file in those weeks.
+- My sessions are not independent draws, so the exact test understates the uncertainty.
+- The detector of one rule is right half the time (20 labelled hits).
+- Detectors exist only for rules with a tool pattern. That is 3 of the 11 loaded rules.
+- The first month of the monthly table holds 6 days and the last month 22 days.
 - One test, `test_weekly_order_and_ab_failure_is_nonfatal`, can fail while a replay is running on the same machine.
 
 ## Data
 
-The sessions are my own work logs. Published here are counts, rates, the rule text and per-run rows without ids. Prompts, tool output, session ids, file paths, the session digests and the weekly review reports stay private. Nobody else can rerun the real-session replay for that reason. Anyone can run the synthetic tasks and the example sessions.
+The sessions are my own work logs. Published here are counts, rates, the rule text and per-run rows without ids. Prompts, tool output, session ids, file paths, the session digests and the weekly review reports stay private. Nobody else can rerun the real-session replay or the recount for that reason. Anyone can run the synthetic tasks and the example sessions.

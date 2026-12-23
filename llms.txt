@@ -1,18 +1,19 @@
 # harness-self-improvement
 
-> Jason Phillip built a weekly loop that writes harness rules from his own coding-agent sessions (Claude Code, Codex CLI, OpenCode) on NVIDIA DGX Spark machines, and a replay test for those rules. Most rules changed nothing that could be measured: five real sessions that had failed were resumed one step before the mistake, and Claude Sonnet made the mistake in 0 of 10 runs without the rule and 0 of 10 with it (8 October and 23 December 2026). Built August to October 2026, using LLMs. Public since 23 December 2026.
+> Jason Phillip built a weekly loop that writes harness rules from his own coding-agent sessions (Claude Code and Codex CLI) on NVIDIA DGX Spark machines, and a replay test for those rules. No test showed that a rule helped. The loop loaded 11 rules in October 2026 and 8 were removed by December. Five real sessions that had failed were cut just before the mistaken tool call and continued by Claude Sonnet, and Sonnet made the mistake in 0 of 10 runs without the rule and 0 of 10 with it (8 October and 23 December 2026). The loop's own before/after report counted script runs as sessions, and a recount of 23 December 2026 corrects it. Built August to October 2026, using LLMs. Public since 23 December 2026.
 
 ## Start here
 
-- [README.md](README.md): what was built, what did not work, what worked, the dates.
-- [results/README.md](results/README.md): every result table, rebuilt from the CSV files in `results/`.
+- [README.md](README.md): what was built, the eleven rules and their tests, what did not work, what worked, the dates.
+- [results/README.md](results/README.md): every result table, rebuilt from the CSV files in `results/`. Quote numbers from this page.
 - [docs/method.md](docs/method.md): how each number was produced, and the limits.
 - [docs/log.md](docs/log.md): dated log of what was built and tried.
 - [docs/prior-work.md](docs/prior-work.md): the source of each idea and later work with the same result.
 
 ## Code
 
-- [lib/trace_analytics/](lib/trace_analytics): session readers for four harnesses, flags, detectors, the before/after report, both replay tests.
+- [lib/trace_analytics/](lib/trace_analytics): session readers for four harnesses, flags, detectors, the before/after report, both replay tests, and who started a session (`origin.py`).
+- [results/recount_sessions.py](results/recount_sessions.py): the recount over sessions that the user started.
 - [skills/trace-triage/](skills/trace-triage): the weekly review, the rule ledger, replay tasks and tests.
 - [evals/harness-v1/](evals/harness-v1): the gate for rule changes.
 - [experiments/terminal-bench-patch-proposer/](experiments/terminal-bench-patch-proposer): the patch proposer and its ten proposals.

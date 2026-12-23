@@ -6,20 +6,20 @@ The loop is an assembly of published ideas. This page names the source of each o
 
 | Idea | Source | Date |
 |---|---|---|
-| Rules as separate items with counters, changed by small edits | Agentic Context Engineering, [arXiv 2510.04618](https://arxiv.org/abs/2510.04618) | October 2025 |
-| Test a change before it is adopted | GEPA, [arXiv 2507.19457](https://arxiv.org/abs/2507.19457) | July 2025 |
+| Rules as separate items with counters, changed by small edits | Agentic Context Engineering, [arXiv 2510.04618](https://arxiv.org/abs/2510.04618) | 6 October 2025 |
+| Test a change before it is adopted | GEPA, [arXiv 2507.19457](https://arxiv.org/abs/2507.19457) | 25 July 2025 |
 | No model rewrites the rule file | Useful Memories Become Faulty When Continuously Updated by LLMs, [arXiv 2605.12978](https://arxiv.org/abs/2605.12978) | 13 May 2026 |
 | Fixed detectors over recorded tool calls | [Trace2Eval](https://github.com/ydnyshhh/trace2eval) | May 2026 |
-| A failed session becomes a regression case | [Decoding AI](https://www.decodingai.com/p/transform-agent-traces-into-regression-cases) | read 7 October 2026 |
-| A local model reads its own failures and proposes harness edits | Self-Harness, [arXiv 2606.09498](https://arxiv.org/abs/2606.09498) | 2026 |
-| State machines from session traces (`fsm/`) | Automata from Agent Traces, arXiv 2608.23670 | August 2026 |
+| A failed session becomes a regression case | [Decoding AI](https://www.decodingai.com/p/transform-agent-traces-into-regression-cases) | 29 September 2026, read 7 October |
+| A local model reads its own failures and proposes harness edits | Self-Harness, [arXiv 2606.09498](https://arxiv.org/abs/2606.09498) | 8 June 2026 |
+| State machines from session traces (`fsm/`) | Automata from Agent Traces, [arXiv 2608.23670](https://arxiv.org/abs/2608.23670) | 24 August 2026 |
 
 My notes of 7 October 2026 also list the Chronicle repository as a search result. Chronicle replays recorded runs to test a code change ([arXiv 2609.20625](https://arxiv.org/abs/2609.20625), 17 September 2026).
 
 ## Work with the same result
 
-- [arXiv 2610.32578](https://arxiv.org/abs/2610.32578), submitted 23 October 2026. A six-week study of one person's repository. Five past failures were replayed in clean clones with and without their fixes. On the newest model the failure did not happen in three of four finished tasks, with the fix or without it.
-- [arXiv 2602.11988](https://arxiv.org/abs/2602.11988), 12 February 2026. Context files did not generally raise task success on two benchmarks and raised cost by over 20%.
+- [arXiv 2610.32578](https://arxiv.org/abs/2610.32578), submitted 23 October 2026. A six-week study of one person's repository. Five past failures were replayed in clean clones with and without their fixes. On the newest model the agent finished four of the five tasks. In three of those four the failure did not happen, with the fix or without it. The fourth failure came back without its check, and the check stopped it.
+- [arXiv 2602.11988](https://arxiv.org/abs/2602.11988), 12 February 2026. Context files did not generally raise task success in two settings and raised cost by over 20%.
 - A [post of 22 September 2026](https://dev.to/untactit/i-grew-my-agent-instruction-file-from-90kb-to-147kb-violations-did-not-drop-the-8-rules-i-moved-1ckk) by one operator. Rule violations did not drop as the instruction file grew, and the rules moved into code did hold.
 
 ## Work on a proposer that narrows

@@ -1,6 +1,6 @@
 # State machines from session traces
 
-`fsm_traces.py` implements *Automata from Agent Traces* (arXiv 2608.23670). It collapses a set of agent session logs into a compact directly-follows state machine. The method is deterministic, runs in linear time and has no hyperparameters.
+`fsm_traces.py` implements *Automata from Agent Traces* ([arXiv 2608.23670](https://arxiv.org/abs/2608.23670), 24 August 2026). It collapses a set of agent session logs into a compact directly-follows state machine. The method is deterministic, runs in linear time and has no hyperparameters.
 
 I ran it on my own sessions on 28 August 2026.
 

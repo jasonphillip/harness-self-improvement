@@ -1,5 +1,7 @@
 # trace-analytics — ops doc (2026-08-22)
 
+> Working note of 22 August 2026, kept as it was written. `host1` and `host2` are two of my machines. Some paths it names (the `systemd/` units, the wiki) are not in this repository. The current method is in [`method.md`](method.md).
+
 Cross-harness agent-trace analytics. Turns local agent traces into (1) candidate eval cases, (2) failure-mode
 evidence for prompt/instruction tuning, (3) harness-efficiency metrics (loops, long turns, error-heavy and
 context-heavy sessions). Spec: `lib/trace_analytics/SPEC.md`; frozen record contract: `lib/trace_analytics/model.py`.
@@ -14,7 +16,7 @@ Local-only, read-only over the trace stores. **Reports never contain tool output
 | `lib/trace_analytics/report.py` | `render_markdown`, `write_candidates`, `write_summary_json`, `render_table` (dry-run) |
 | `lib/trace_analytics/reader_claude.py` | `~/.claude/projects/**/*.jsonl` (+ `subagents/`, `workflows/` → subagent=True) |
 | `lib/trace_analytics/reader_codex.py` | `~/.codex/sessions/**/rollout-*.jsonl` |
-| `lib/trace_analytics/reader_opencode.py`, `reader_dsh.py` | written by other agents against the same contract; the CLI imports every reader lazily and prints "reader not available" when one is missing |
+| `lib/trace_analytics/reader_opencode.py`, `reader_dsh.py` | written against the same contract; the CLI imports every reader lazily and prints "reader not available" when one is missing |
 | `skills/trace-analytics/scripts/trace_analytics.py` | the CLI (`--format`, `--all-formats`, `--root`, `--since`, `--out`, `--state`, `--candidates`, `--candidate-flags`, `--json`, `--dry-run`, `--no-changelog`, `--no-cache`) |
 | `bin/trace-analytics` | shim (resolves repo from real path, miniconda python); `~/bin/trace-analytics` symlink on host1 |
 | `systemd/user/trace-analytics.{service,timer}` | weekly, Sun 22:00 ET (before wiki-retro 23:30); installed + enabled on host1 2026-08-22 |

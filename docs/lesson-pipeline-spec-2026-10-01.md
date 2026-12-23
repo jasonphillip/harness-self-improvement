@@ -1,5 +1,7 @@
 # Lesson pipeline spec — 2026-10-01
 
+> Design note of 1 October 2026, kept as it was written. Two things changed on 7 and 8 October: a rule is removed by a measured effect and not by the lowest count, and a lesson loads only after a with/without test shows that it helps. The current method is in [`method.md`](method.md).
+
 Decision (owner decision 2026-10-01): lessons from the weekly trace triage are applied without him. A lesson with
 high confidence is applied automatically. His decision queue stays as small as possible.
 
